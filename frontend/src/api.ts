@@ -1,0 +1,190 @@
+// バックエンド API の型と呼び出し
+
+export type Status = {
+  root: string;
+  n_files: number;
+  total_size: number;
+  exts: Record<string, number>;
+  last_scan: { elapsed_s: number; finished_at: number; n_parsed: number } | null;
+  scanning: boolean;
+  parse_errors: { path: string; parse_error: string }[];
+  last_error: string | null;
+  todo: { squid_log: number; incomplete: number; error: number; cleanup: number; parse_errors: number };
+};
+
+export type Group = { id: number; gkey: string; name: string; rule: string; confirmed: number; user_group_id: number | null; n: number };
+
+export type CalcRow = {
+  id: number;
+  key: string;
+  name: string;
+  display_name: string;
+  dir: string;
+  group_id: number;
+  job_types: string[];
+  method: string | null;
+  main_basis: string | null;
+  basis_map: Record<string, string>;
+  ecp_map: Record<string, string>;
+  charge: number | null;
+  multiplicity: number | null;
+  status: string;
+  error_link: number | null;
+  status_hint: string | null;
+  e_scf: number | null;
+  g: number | null;
+  h: number | null;
+  zpe: number | null;
+  n_imag: number | null;
+  lowest_freq: number | null;
+  s2_before: number | null;
+  s2_after: number | null;
+  homo_index: number | null;
+  homo_energy: number | null;
+  lumo_energy: number | null;
+  cpu_time_s: number | null;
+  elapsed_s: number | null;
+  finished_at: string | null;
+  elapstim_req_s: number | null;
+  title: string;
+  formula: string | null;
+  n_atoms: number | null;
+  is_representative: number;
+  is_copy: number;
+  summary: string;
+  memo: string | null;
+  solvent_model: string | null;
+  solvent: string | null;
+  dispersion: string | null;
+  chk: string | null;
+  oldchk: string | null;
+  route: string;
+  structure_source: string | null;
+  sort_time: number;
+  temperature: number | null;
+  depth?: number;
+  via?: { kind: string; confidence: string; confirmed: number } | null;
+};
+
+export type Atom = { el: string; x: number; y: number; z: number };
+export type EdgeRef = { id: number; key: string; display_name: string; kind: string; confidence: string; confirmed_by_user: number; note: string | null };
+export type FileRef = { id: number; path: string; name: string; ext: string; size: number; mtime: number; role: string; parse_error: string | null };
+export type OptStep = { step: number; e_scf: number | null; max_force: number | null; rms_force: number | null; max_disp: number | null; rms_disp: number | null; converged_flags: string };
+
+export type CalcDetail = CalcRow & {
+  structure: Atom[] | null;
+  detail: {
+    messages: string[];
+    n_bq: number;
+    scan_label: string | null;
+    is_stub: boolean;
+    input_note: string | null;
+    version: string | null;
+    run_date: string | null;
+    tail: string[] | null;
+    steps: { route: string | null; normal: boolean; error_link: number | null }[] | null;
+  };
+  parents: EdgeRef[];
+  children: EdgeRef[];
+  files: FileRef[];
+  missing: { expected_name: string; expected_dir: string; kind: string }[];
+  opt_steps: OptStep[];
+  scan_points: { idx: number; value: number | null; e_scf: number | null; converged: number; coord_label: string }[];
+  n_freq: number;
+  strongest_ir: { freq: number; ir_intensity: number } | null;
+  nics: { atom_index: number; iso: number; aniso: number; zz: number | null }[];
+  cubes: { file_id: number; name: string; mo: number | null; label: string; size: number }[];
+  cautions: string[];
+  group: Group | null;
+};
+
+export type GroupDetail = {
+  group: Group;
+  rows: CalcRow[];
+  external_parents: { parent_id: number; child_id: number; kind: string; parent_name: string }[];
+  common: { method?: string; ecp?: string; solvent?: string; dispersion?: string };
+};
+
+export type SquidItem = { name: string; dir: string; kind: string; script: string; calc: string | null; calc_id: number | null; why: string };
+export type Todo = {
+  squid: { items: SquidItem[]; counts: Record<string, number>; host: string; workdir: string };
+  bad: { id: number; name: string; status: string; error_link: number | null; hint: string; dir: string }[];
+  cleanup: { kind: string; title: string; detail: string; files: string[] }[];
+  root: string;
+  local_root?: string;
+};
+
+export type DiagramSpec = { states: { label: string; calcs: string[] }[]; qty: "G" | "H" | "E"; std1M: boolean; notes?: string[] };
+export type Diagram = { id: number; title: string; spec: DiagramSpec };
+export type DiagramItem = { key: string; id?: number; name: string; value?: number | null; status?: string; n_imag?: number | null; lowest_freq?: number | null; formula?: string; missing?: boolean };
+export type DiagramResult = {
+  qty: string; label: string; std1M: boolean; T: number; corr: number;
+  states: { label: string; items: DiagramItem[]; sum: number | null; rel: number | null; missing: string[]; n_species: number; is_ts: boolean }[];
+  checks: { ok: boolean | null; label: string; detail: string }[];
+};
+export type Choice = { key: string; id: number; name: string; formula: string; charge: number; mult: number; status: string; has_g: boolean; basis: string; group: string | null };
+export type SpinPair = {
+  group: string; formula: string; charge: number; method: string; basis: string; delta: number; provisional: boolean; has_g: boolean;
+  low: { id: number; name: string; mult: number; status: string; s2: number | null; s2_after: number | null };
+  high: { id: number; name: string; mult: number; status: string; s2: number | null; s2_after: number | null };
+};
+
+import { IS_WEB, apiCall, readFileText, rescan as webRescan } from "./web/host";
+
+async function req<T>(method: string, url: string, body?: unknown): Promise<T> {
+  if (IS_WEB) {
+    const r = await apiCall(method, url, body);
+    if (r.status !== 200) throw new Error(r.detail || String(r.status));
+    return (r.text !== undefined ? r.text : r.body) as T;
+  }
+  const res = await fetch(url, body === undefined ? { method } : {
+    method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    let msg = `${res.status}`;
+    try {
+      const b = await res.json();
+      msg = b.detail || msg;
+    } catch {
+      /* ignore */
+    }
+    throw new Error(msg);
+  }
+  return res.json();
+}
+
+const get = <T>(url: string) => req<T>("GET", url);
+const post = <T = unknown>(url: string, body: unknown) => req<T>("POST", url, body);
+const put = <T = unknown>(url: string, body: unknown) => req<T>("PUT", url, body);
+
+export const api = {
+  status: () => get<Status>("/api/status"),
+  rescan: async () => {
+    if (IS_WEB) {
+      await webRescan();
+      return { ok: true };
+    }
+    return post<{ ok: boolean; message?: string }>("/api/rescan", {});
+  },
+  groups: () => get<Group[]>("/api/groups"),
+  group: (id: number) => get<GroupDetail>(`/api/groups/${id}`),
+  calc: (id: number) => get<CalcDetail>(`/api/calcs/${id}`),
+  todo: () => get<Todo>("/api/todo"),
+  settings: () => get<{ squid_host: string; squid_workdir: string; local_root: string }>("/api/settings"),
+  saveSettings: (s: { squid_host?: string; squid_workdir?: string; local_root?: string }) => put("/api/settings", s),
+  saveNote: (target: string, target_id: string, text: string) => put("/api/notes", { target, target_id, text }),
+  notes: (target: string) => get<{ target_id: string; text: string }[]>(`/api/notes?target=${target}`),
+  confirmGroup: (group_id: number, name: string) => post<{ ok: boolean; group_id: number }>("/api/groups/confirm", { group_id, name }),
+  moveCalc: (calc_key: string, user_group_id: number | null, new_group_name?: string) =>
+    post<{ ok: boolean; group_id: number }>("/api/groups/move", { calc_key, user_group_id, new_group_name }),
+  edgeDecision: (parent_key: string, child_key: string, kind: string, decision: "confirmed" | "rejected") =>
+    post("/api/edges/decision", { parent_key, child_key, kind, decision }),
+  search: (q: string) => get<{ id: number; display_name: string; group_id: number; status: string }[]>(`/api/search?q=${encodeURIComponent(q)}`),
+  diagrams: () => get<Diagram[]>("/api/compare/diagrams"),
+  saveDiagram: (d: { id?: number | null; title: string; spec: DiagramSpec }) => post<{ id: number }>("/api/compare/diagrams", d),
+  deleteDiagram: (id: number) => req("DELETE", `/api/compare/diagrams/${id}`),
+  compute: (spec: DiagramSpec) => post<DiagramResult>("/api/compare/compute", spec),
+  choices: () => get<Choice[]>("/api/compare/choices"),
+  spin: () => get<SpinPair[]>("/api/compare/spin"),
+  rawText: async (fileId: number) => (IS_WEB ? readFileText(fileId) : (await fetch(`/api/files/${fileId}/raw`)).text()),
+};

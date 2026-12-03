@@ -1,0 +1,145 @@
+// ブラウザ版：フォルダの選択・ファイル一覧・ワーカー（Pyodide）とのやりとり。
+// 選んだフォルダのファイルはこのブラウザの中で読むだけで、どこにも送らない。
+
+export const IS_WEB = import.meta.env.VITE_TARGET === "web";
+
+type Entry = { path: string; size: number; mtime: number; file: File };
+export type Progress = { phase: string; i?: number; n?: number; path?: string };
+
+const SKIP_DIRS = new Set([".git", "__pycache__", ".ipynb_checkpoints"]);
+
+let worker: Worker | null = null;
+let seq = 0;
+const pending = new Map<number, { res: (v: unknown) => void; rej: (e: Error) => void }>();
+let onProgress: (p: Progress) => void = () => {};
+let entries: Entry[] = [];
+let dirHandle: FileSystemDirectoryHandle | null = null;
+let fileList: File[] | null = null;
+let label = "";
+
+function call<T>(type: string, args: unknown): Promise<T> {
+  if (!worker) {
+    worker = new Worker(import.meta.env.BASE_URL + "kn-worker.js");
+    worker.onmessage = (ev) => {
+      const m = ev.data;
+      if (m.type === "progress") return onProgress(m);
+      const p = pending.get(m.id);
+      if (!p) return;
+      pending.delete(m.id);
+      if (m.ok) p.res(m.result);
+      else p.rej(new Error(m.error));
+    };
+  }
+  const id = ++seq;
+  return new Promise<T>((res, rej) => {
+    pending.set(id, { res: res as (v: unknown) => void, rej });
+    worker!.postMessage({ id, type, args });
+  });
+}
+
+// ---------- 前回のフォルダを覚えておく（IndexedDB。中身ではなく「どのフォルダか」だけ） ----------
+function idb(): Promise<IDBDatabase> {
+  return new Promise((res, rej) => {
+    const r = indexedDB.open("keisan-note-handles", 1);
+    r.onupgradeneeded = () => r.result.createObjectStore("h");
+    r.onsuccess = () => res(r.result);
+    r.onerror = () => rej(r.error);
+  });
+}
+async function saveHandle(h: FileSystemDirectoryHandle) {
+  try {
+    const db = await idb();
+    db.transaction("h", "readwrite").objectStore("h").put(h, "last");
+  } catch {
+    /* 覚えられなくても動く */
+  }
+}
+export async function lastHandle(): Promise<FileSystemDirectoryHandle | null> {
+  try {
+    const db = await idb();
+    return await new Promise((res) => {
+      const r = db.transaction("h").objectStore("h").get("last");
+      r.onsuccess = () => res((r.result as FileSystemDirectoryHandle) || null);
+      r.onerror = () => res(null);
+    });
+  } catch {
+    return null;
+  }
+}
+
+export const canPickDirectory = typeof (window as any).showDirectoryPicker === "function";
+
+async function walk(h: FileSystemDirectoryHandle, prefix = ""): Promise<Entry[]> {
+  const out: Entry[] = [];
+  for await (const [name, child] of (h as any).entries() as AsyncIterable<[string, FileSystemHandle]>) {
+    if (child.kind === "directory") {
+      if (SKIP_DIRS.has(name)) continue;
+      out.push(...(await walk(child as FileSystemDirectoryHandle, prefix + name + "/")));
+    } else {
+      const f = await (child as FileSystemFileHandle).getFile();
+      out.push({ path: prefix + name, size: f.size, mtime: f.lastModified / 1000, file: f });
+    }
+  }
+  return out;
+}
+
+function fromFileList(files: File[]): Entry[] {
+  return files
+    .map((f) => {
+      const rel = ((f as any).webkitRelativePath as string) || f.name;
+      const path = rel.split("/").slice(1).join("/") || f.name;
+      return { path, size: f.size, mtime: f.lastModified / 1000, file: f };
+    })
+    .filter((e) => !e.path.split("/").some((s) => SKIP_DIRS.has(s)));
+}
+
+function dbKey(name: string) {
+  return name.replace(/[^\w\-.぀-ヿ一-鿿]+/g, "_").slice(0, 60) || "folder";
+}
+
+/** フォルダを開く（showDirectoryPicker の結果か、<input webkitdirectory> のファイル一覧）。 */
+export async function openFolder(src: { handle?: FileSystemDirectoryHandle; files?: File[] }, progress: (p: Progress) => void) {
+  onProgress = progress;
+  if (src.handle) {
+    dirHandle = src.handle;
+    fileList = null;
+    label = src.handle.name;
+    await saveHandle(src.handle);
+  } else if (src.files && src.files.length) {
+    dirHandle = null;
+    fileList = src.files;
+    label = (((src.files[0] as any).webkitRelativePath as string) || "").split("/")[0] || "フォルダ";
+  }
+  await call("init", { dbKey: dbKey(label), label });
+  return rescan(progress);
+}
+
+export async function rescan(progress?: (p: Progress) => void) {
+  if (progress) onProgress = progress;
+  onProgress({ phase: "フォルダを確認中…" });
+  entries = dirHandle ? await walk(dirHandle) : fromFileList(fileList || []);
+  return call<Record<string, unknown>>("scan", { entries });
+}
+
+export function folderLabel() {
+  return label;
+}
+
+export async function apiCall(method: string, url: string, body?: unknown): Promise<{ status: number; body?: unknown; text?: string; detail?: string }> {
+  const u = new URL(url, "http://x");
+  const query: Record<string, string> = {};
+  u.searchParams.forEach((v, k) => (query[k] = v));
+  return call("api", { method, path: u.pathname, query, body });
+}
+
+/** 索引のファイル id から、元のファイルの中身を読む（ブラウザの中だけで）。 */
+export async function readFileText(fileId: number): Promise<string> {
+  const r = await apiCall("GET", `/api/files/${fileId}/info`);
+  const info = r.body as { path: string };
+  const e = entries.find((x) => x.path === info.path);
+  if (!e) throw new Error("ファイルが見つかりません：" + info.path);
+  return e.file.text();
+}
+
+// 動作確認用（開発者ツールから API を呼べるように）
+(window as unknown as { __kn_api?: typeof apiCall }).__kn_api = apiCall;

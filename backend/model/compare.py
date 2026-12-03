@@ -1,0 +1,430 @@
+"""比較（設計書 7.7）：反応エネルギー図・条件チェック・スピン状態の比較。
+
+エネルギー図の各状態は「化学種（計算）の和」。図の定義は索引 DB の diagrams テーブルに保存する
+（読み込むフォルダには書かない）。計算は key（フォルダ/名前）で持つので再スキャンしても切れない。
+"""
+from __future__ import annotations
+
+import json
+import math
+import re
+import sqlite3
+import time
+from collections import Counter
+from pathlib import Path
+
+HARTREE = 627.5095          # kcal/mol
+R_KCAL = 0.0019872043       # kcal/(mol K)
+R_LATM = 0.082057366        # L atm/(mol K)
+
+QTY_COL = {"G": "g", "H": "h", "E": "e_scf"}
+QTY_LABEL = {"G": "ΔG", "H": "ΔH", "E": "ΔE"}
+
+SOLVENT_JA = {"benzene": "ベンゼン", "toluene": "トルエン", "thf": "THF", "tetrahydrofuran": "THF",
+              "dichloromethane": "ジクロロメタン", "acetonitrile": "アセトニトリル", "water": "水"}
+
+
+# ---------- 小物 ----------
+
+def _formula_counts(f: str | None) -> Counter:
+    c: Counter = Counter()
+    for el, n in re.findall(r"([A-Z][a-z]?)(\d*)", f or ""):
+        c[el] += int(n) if n else 1
+    return c
+
+
+def _formula_str(c: Counter) -> str:
+    keys = sorted(c, key=lambda e: (e != "C", e != "H", e)) if "C" in c else sorted(c)
+    return "".join(f"{e}{c[e] if c[e] != 1 else ''}" for e in keys if c[e])
+
+
+def _norm_basis(bm: str | None) -> str:
+    try:
+        d = json.loads(bm or "{}")
+    except ValueError:
+        return ""
+    return json.dumps({k: str(v).lower() for k, v in sorted(d.items())}, ensure_ascii=False)
+
+
+def elem_basis(r) -> dict:
+    """元素ごとの基底（小文字）。"*" は組成式の元素に展開する。"""
+    try:
+        d = json.loads(r["basis_map"] or "{}")
+    except ValueError:
+        d = {}
+    els = list(_formula_counts(r["formula"]))
+    out = {}
+    for k, v in d.items():
+        if k == "*":
+            for e in els:
+                out.setdefault(e, str(v).lower())
+        else:
+            out[k] = str(v).lower()
+    return {e: b for e, b in out.items() if not els or e in els}
+
+
+def _cond(r) -> tuple:
+    return ((r["method"] or "").lower(), (r["solvent_model"] or "").lower(), (r["solvent"] or "").lower(),
+            (r["dispersion"] or "").lower())
+
+
+def compatible(a, b) -> bool:
+    """汎関数・溶媒・分散補正が同じで、共通する元素の基底がすべて同じ。"""
+    if _cond(a) != _cond(b):
+        return False
+    ea, eb = elem_basis(a), elem_basis(b)
+    return all(ea[e] == eb[e] for e in set(ea) & set(eb))
+
+
+def _pretty_b(b: str) -> str:
+    return {"sdd": "SDD", "lanl2dz": "LANL2DZ"}.get(b, b.upper().replace("(D,P)", "(d,p)")
+                                                     .replace("(D)", "(d)"))
+
+
+def _ecp_set(r) -> str:
+    try:
+        d = json.loads(r["ecp_map"] or "{}")
+    except ValueError:
+        d = {}
+    return ",".join(f"{k}={str(v).lower()}" for k, v in sorted(d.items()))
+
+
+def _solv_text(r) -> str:
+    if not r["solvent_model"]:
+        return "気相"
+    s = (r["solvent"] or "").lower()
+    return f"{r['solvent_model'].upper()}（{SOLVENT_JA.get(s, r['solvent'] or '既定')}）"
+
+
+def std_state_corr(t: float = 298.15) -> float:
+    """1 atm（気体の標準状態）→ 1 M（溶液）の補正 RT ln(RT/P)。298.15 K で 1.89 kcal/mol。"""
+    return R_KCAL * t * math.log(R_LATM * t)
+
+
+def _calc_rows(conn, keys) -> dict:
+    if not keys:
+        return {}
+    q = ",".join("?" * len(keys))
+    return {r["key"]: r for r in conn.execute(f"SELECT * FROM calculations WHERE key IN ({q})", list(keys))}
+
+
+# ---------- 図の保存 ----------
+
+def ensure_table(conn):
+    conn.execute("CREATE TABLE IF NOT EXISTS diagrams (id INTEGER PRIMARY KEY, title TEXT, spec TEXT, "
+                 "created_at REAL, updated_at REAL)")
+
+
+def list_diagrams(conn) -> list[dict]:
+    ensure_table(conn)
+    seed_presets(conn)
+    return [{"id": r["id"], "title": r["title"], "spec": json.loads(r["spec"])}
+            for r in conn.execute("SELECT * FROM diagrams ORDER BY id")]
+
+
+def save_diagram(conn, did: int | None, title: str, spec: dict) -> int:
+    ensure_table(conn)
+    now = time.time()
+    s = json.dumps(spec, ensure_ascii=False)
+    if did:
+        conn.execute("UPDATE diagrams SET title=?, spec=?, updated_at=? WHERE id=?", (title, s, now, did))
+    else:
+        did = conn.execute("INSERT INTO diagrams(title, spec, created_at, updated_at) VALUES (?,?,?,?)",
+                           (title, s, now, now)).lastrowid
+    conn.commit()
+    return did
+
+
+def delete_diagram(conn, did: int):
+    ensure_table(conn)
+    conn.execute("DELETE FROM diagrams WHERE id=?", (did,))
+    conn.execute("INSERT OR REPLACE INTO settings(key, value) VALUES ('diagram_presets_seeded', '1')")
+    conn.commit()
+
+
+# ---------- 化学種の自動選択 ----------
+
+def pick_species(conn, name_hint: str | None = None, formula: str | None = None, charge: int = 0,
+                 mult: int = 1, like: sqlite3.Row | None = None, need: str = "g"):
+    """同じ化学種（組成・電荷・多重度）に計算が複数あれば、like と条件がそろうものを選ぶ。
+    返り値 (row, reason)。"""
+    rows = list(conn.execute(
+        f"SELECT * FROM calculations WHERE formula=? AND charge=? AND multiplicity=? AND status='normal' "
+        f"AND {need} IS NOT NULL", (formula, charge, mult)))
+    if name_hint:
+        named = [r for r in rows if r["name"] == name_hint]
+        if named:
+            rows = named + [r for r in rows if r["name"] != name_hint]
+    if not rows:
+        return None, ""
+    if like is None:
+        return rows[0], ""
+    same = [r for r in rows if compatible(r, like)]
+    best = same[0] if same else rows[0]
+    others = [r for r in rows if r["key"] != best["key"]]
+    reason = ""
+    if others and same:
+        o = others[0]
+        reason = (f"{o['name']}（{o['main_basis']}）もあるが、条件がそろう {best['name']}（{best['main_basis']}）を自動で選択")
+    return best, reason
+
+
+PRESETS_FILE = Path(__file__).with_name("presets_local.json")
+
+
+def load_presets() -> list[dict]:
+    """手元だけの「既知のエネルギー図」（presets_local.json、公開リポジトリには入れない）。
+    形式：[{"title", "ref": 基準の計算名, "states": [{"label", "calcs": [計算名 または "@組成式"]}]}]"""
+    try:
+        return json.loads(PRESETS_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+
+
+def seed_presets(conn):
+    """手元にある計算から、既知の反応エネルギー図を一度だけ作る（ユーザーが消したら作り直さない）。"""
+    if conn.execute("SELECT value FROM settings WHERE key='diagram_presets_seeded'").fetchone():
+        return
+    if not conn.execute("SELECT 1 FROM calculations LIMIT 1").fetchone():
+        return
+    for p in load_presets():
+        ref = conn.execute("SELECT * FROM calculations WHERE name=? AND status='normal' AND g IS NOT NULL",
+                           (p["ref"],)).fetchone()
+        if not ref:
+            continue
+        states, notes, ok = [], [], True
+        for st_ in p["states"]:
+            label, items = st_["label"], st_["calcs"]
+            keys = []
+            for it in items:
+                if it.startswith("@"):
+                    r, why = pick_species(conn, formula=it[1:], like=ref)
+                    if why and why not in notes:
+                        notes.append(why)
+                else:
+                    r = conn.execute("SELECT * FROM calculations WHERE name=? AND status='normal' AND g IS NOT NULL "
+                                     "ORDER BY is_representative DESC, sort_time DESC", (it,)).fetchone()
+                if not r:
+                    ok = False
+                    break
+                keys.append(r["key"])
+            if not ok:
+                break
+            states.append({"label": label, "calcs": keys})
+        if ok:
+            save_diagram(conn, None, p["title"], {"states": states, "qty": "G", "std1M": True, "notes": notes})
+    conn.execute("INSERT OR REPLACE INTO settings(key, value) VALUES ('diagram_presets_seeded', '1')")
+    conn.commit()
+
+
+# ---------- 計算 ----------
+
+def compute(conn, spec: dict) -> dict:
+    qty = spec.get("qty", "G")
+    col = QTY_COL.get(qty, "g")
+    std1m = bool(spec.get("std1M", True)) and qty == "G"
+    states = spec.get("states", [])
+    keys = {k for s in states for k in s.get("calcs", [])}
+    rows = _calc_rows(conn, keys)
+    temps = {r["temperature"] for r in rows.values() if r["temperature"]}
+    T = next(iter(temps)) if len(temps) == 1 else 298.15
+    corr = std_state_corr(T)
+
+    out_states = []
+    for s in states:
+        items, total, missing = [], 0.0, []
+        for k in s.get("calcs", []):
+            r = rows.get(k)
+            if r is None:
+                missing.append(f"{k}（索引にない）")
+                items.append({"key": k, "name": k.split("/")[-1], "missing": True})
+                continue
+            v = r[col]
+            if v is None:
+                missing.append(f"{r['name']} に {qty} がない")
+            else:
+                total += v
+            items.append({"key": k, "id": r["id"], "name": r["display_name"], "value": v, "status": r["status"],
+                          "n_imag": r["n_imag"], "lowest_freq": r["lowest_freq"], "formula": r["formula"]})
+        is_ts = any(r["n_imag"] == 1 for k in s.get("calcs", []) if (r := rows.get(k)) is not None)
+        out_states.append({"label": s.get("label", ""), "items": items, "sum": None if missing or not items else total,
+                           "missing": missing, "n_species": len(items), "is_ts": is_ts})
+
+    ref = out_states[0] if out_states else None
+    for s in out_states:
+        if ref is None or s["sum"] is None or ref["sum"] is None:
+            s["rel"] = None
+            continue
+        d = (s["sum"] - ref["sum"]) * HARTREE
+        if std1m:
+            d += (s["n_species"] - ref["n_species"]) * corr
+        s["rel"] = d
+
+    return {"qty": qty, "label": QTY_LABEL[qty], "std1M": std1m, "T": T, "corr": corr if std1m else 0.0,
+            "states": out_states, "checks": checks(conn, out_states, rows, qty, spec.get("notes", []))}
+
+
+def checks(conn, states, rows: dict, qty: str, notes: list[str]) -> list[dict]:
+    used = [r for r in rows.values()]
+    res = []
+    if not used:
+        return res
+
+    def add(ok: bool, label: str, detail: str):
+        res.append({"ok": ok, "label": label, "detail": detail})
+
+    def uniq(f):
+        return sorted({f(r) for r in used})
+
+    meth = uniq(lambda r: (r["method"] or "?").upper())
+    add(len(meth) == 1, "汎関数", "全計算 " + meth[0] if len(meth) == 1 else "混在：" + "、".join(meth))
+
+    per_el: dict = {}
+    for r in used:
+        for e, b in elem_basis(r).items():
+            per_el.setdefault(e, Counter())[b] += 1
+    mixed = {e: c for e, c in per_el.items() if len(c) > 1}
+    if not mixed:
+        by_b: dict = {}
+        for e, c in per_el.items():
+            by_b.setdefault(next(iter(c)), []).append(e)
+        txt = "、".join(f"{','.join(sorted(es, key=lambda x: (x != 'C', x != 'H', x)))} = {_pretty_b(b)}"
+                       for b, es in sorted(by_b.items(), key=lambda kv: -len(kv[1])))
+        add(True, "基底", "元素ごとにそろっている（" + txt + "）")
+    else:
+        odd = []
+        for e, c in mixed.items():
+            major = c.most_common(1)[0][0]
+            for r in used:
+                b = elem_basis(r).get(e)
+                if b and b != major:
+                    odd.append(f"{r['display_name']}（{e} = {_pretty_b(b)}、ほかは {_pretty_b(major)}）")
+        add(False, "基底", "そろっていない：" + "、".join(sorted(set(odd))))
+
+    sol = uniq(_solv_text)
+    disp = uniq(lambda r: r["dispersion"] or "なし")
+    add(len(sol) == 1 and len(disp) == 1, "溶媒・分散補正",
+        ("・".join(sol) + "・" + "・".join(disp) + " で統一") if len(sol) == 1 and len(disp) == 1
+        else "混在：溶媒 " + "、".join(sol) + " ／ 分散 " + "、".join(disp))
+
+    if qty in ("G", "H"):
+        nofreq = sorted({r["display_name"] for r in used if r["g"] is None})
+        add(not nofreq, "振動計算", "全計算に freq あり（G・H を使える）" if not nofreq
+            else "freq がない：" + "、".join(nofreq))
+    else:
+        add(True, "振動計算", "ΔE（電子エネルギー）なので freq は不要")
+
+    bad_imag, ts_imag, nofreq = [], [], []
+    for s in states:
+        for it in s["items"]:
+            r = rows.get(it["key"])
+            if r is None:
+                continue
+            n = r["n_imag"]
+            if n is None:
+                nofreq.append(r["display_name"])
+            elif n == 1:
+                ts_imag.append(f"{r['display_name']}（{r['lowest_freq']:.0f} cm⁻¹）" if r["lowest_freq"] else r["display_name"])
+            elif n > 1:
+                bad_imag.append(f"{r['display_name']}（{n} 本）")
+    if bad_imag:
+        add(False, "虚振動", "2 本以上ある：" + "、".join(bad_imag))
+    elif nofreq and qty != "E":
+        add(False, "虚振動", "freq がないので未確認：" + "、".join(sorted(set(nofreq))))
+    else:
+        add(True, "虚振動", "安定構造はすべて 0" + (f"、TS は 1 本（{'、'.join(sorted(set(ts_imag)))}）" if ts_imag else ""))
+
+    sums = []
+    for s in states:
+        c: Counter = Counter()
+        for it in s["items"]:
+            r = rows.get(it["key"])
+            if r is not None:
+                c += _formula_counts(r["formula"])
+        sums.append(c)
+    if sums:
+        odd = [states[i]["label"] + "：" + _formula_str(c) for i, c in enumerate(sums) if c != sums[0]]
+        add(not odd, "原子数", "各状態の組成式の合計が一致（" + _formula_str(sums[0]) + "）" if not odd
+            else "基準（" + _formula_str(sums[0]) + "）と違う：" + "、".join(odd))
+        ch = [sum((rows[it["key"]]["charge"] or 0) for it in s["items"] if it["key"] in rows) for s in states]
+        if len(set(ch)) > 1:
+            add(False, "電荷", "状態ごとに電荷の合計が違う")
+
+    tp = uniq(lambda r: (r["temperature"], r["pressure"]))
+    tp = [x for x in tp if x != (None, None)]
+    if qty in ("G", "H"):
+        add(len(tp) <= 1, "温度・圧力", (f"{tp[0][0]:g} K・{tp[0][1]:g} atm で統一" if tp else "—") if len(tp) <= 1
+            else "混在：" + "、".join(f"{t:g} K/{p:g} atm" for t, p in tp))
+
+    notnormal = sorted({r["display_name"] for r in used if r["status"] != "normal"})
+    if notnormal:
+        add(False, "終了状態", "正常終了していない：" + "、".join(notnormal))
+
+    # 同じ化学種で条件がそろう別の計算があれば知らせる
+    if mixed or len(meth) > 1:
+        major_row = max(used, key=lambda r: sum(compatible(x, r) for x in used))
+        for r in used:
+            if not compatible(r, major_row):
+                alt, _ = pick_species(conn, formula=r["formula"], charge=r["charge"] or 0, mult=r["multiplicity"] or 1,
+                                      like=major_row, need=QTY_COL[qty])
+                if alt is not None and compatible(alt, major_row):
+                    add(False, "化学種の選び方", f"{r['display_name']} の代わりに {alt['display_name']} を使うと条件がそろう")
+
+    for r in used:
+        try:
+            jt = json.loads(r["job_types"] or "[]")
+        except ValueError:
+            jt = []
+        if jt == ["freq"]:
+            for p in conn.execute("SELECT p.display_name, p.status FROM edges e JOIN calculations p ON p.id=e.parent_id "
+                                  "WHERE e.child_id=?", (r["id"],)):
+                if p["status"] != "normal":
+                    add(False, "構造の確認", f"{r['display_name']} は {p['display_name']} の構造で freq を計算。"
+                        f"{p['display_name']} の正常終了した log が手元にないため、最適化の収束は未確認")
+                    break
+
+    for n in notes:
+        res.append({"ok": None, "label": "化学種の自動選択", "detail": n})
+    return res
+
+
+# ---------- スピン状態 ----------
+
+def spin_pairs(conn) -> list[dict]:
+    """同じ組成・電荷・条件で一重項と三重項（など）がそろっているものを並べ、E(高スピン) − E(低スピン) を出す。"""
+    rows = [r for r in conn.execute("SELECT * FROM calculations WHERE e_scf IS NOT NULL AND formula IS NOT NULL")]
+    buckets: dict = {}
+    for r in rows:
+        buckets.setdefault((r["formula"], r["charge"], _cond(r), _norm_basis(r["basis_map"])), {}).setdefault(r["multiplicity"], []).append(r)
+    out = []
+    for (formula, charge, _c, _b), by_m in buckets.items():
+        ms = sorted(m for m in by_m if m)
+        if len(ms) < 2:
+            continue
+
+        def best(lst):
+            return sorted(lst, key=lambda r: (r["status"] != "normal", -(r["sort_time"] or 0)))[0]
+        lo, hi = best(by_m[ms[0]]), best(by_m[ms[1]])
+        g = conn.execute("SELECT name FROM groups WHERE id=?", (lo["group_id"],)).fetchone()
+        d = (hi["e_scf"] - lo["e_scf"]) * HARTREE
+        out.append({
+            "group": g["name"] if g else formula, "formula": formula, "charge": charge,
+            "method": lo["method"], "basis": lo["main_basis"],
+            "low": {"id": lo["id"], "name": lo["display_name"], "mult": ms[0], "status": lo["status"],
+                    "s2": lo["s2_before"], "s2_after": lo["s2_after"]},
+            "high": {"id": hi["id"], "name": hi["display_name"], "mult": ms[1], "status": hi["status"],
+                     "s2": hi["s2_before"], "s2_after": hi["s2_after"]},
+            "delta": d, "provisional": lo["status"] != "normal" or hi["status"] != "normal",
+            "has_g": lo["g"] is not None and hi["g"] is not None,
+        })
+    out.sort(key=lambda x: (x["provisional"], x["group"]))
+    return out
+
+
+def calc_choices(conn) -> list[dict]:
+    """エネルギー図に足せる計算（E が取れているもの）。"""
+    return [{"key": r["key"], "id": r["id"], "name": r["display_name"], "formula": r["formula"], "charge": r["charge"],
+             "mult": r["multiplicity"], "status": r["status"], "has_g": r["g"] is not None,
+             "basis": r["main_basis"], "group": r["gname"]}
+            for r in conn.execute("SELECT c.*, g.name AS gname FROM calculations c LEFT JOIN groups g ON g.id=c.group_id "
+                                  "WHERE c.e_scf IS NOT NULL ORDER BY g.name, c.display_name")]

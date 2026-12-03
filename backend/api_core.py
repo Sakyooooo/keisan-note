@@ -1,0 +1,462 @@
+"""API の中身（フレームワークに依存しない）。
+
+ローカル版（FastAPI, backend/app.py）とブラウザ版（Pyodide, frontend/src/web/）の両方がこれを呼ぶ。
+"""
+from __future__ import annotations
+
+import inspect
+import json
+import re
+import time
+from typing import Any, Callable
+
+from .model import compare as compare_mod
+from .model import todo as todo_mod
+from .model.db import get_setting, set_setting
+from .model.summary import cautions
+
+
+class ApiError(Exception):
+    def __init__(self, status: int, detail: str = ""):
+        super().__init__(detail)
+        self.status = status
+        self.detail = detail
+
+
+class Text(str):
+    """プレーンテキストで返す値の目印。"""
+
+
+class Model:
+    """pydantic の代わりの最小限の入力クラス（クラス属性が既定値）。"""
+
+    def __init__(self, data: dict | None = None):
+        data = data or {}
+        for k, v in type(self).__annotations__.items():
+            if k in data:
+                setattr(self, k, data[k])
+            elif hasattr(type(self), k):
+                setattr(self, k, getattr(type(self), k))
+            else:
+                raise ApiError(422, f"{k} がありません")
+
+
+class Router:
+    def __init__(self):
+        self.routes: list[tuple[str, re.Pattern, list[str], Callable]] = []
+
+    def _add(self, method: str, path: str):
+        names = re.findall(r"\{(\w+)\}", path)
+        pat = re.compile("^" + re.sub(r"\{\w+\}", r"([^/]+)", path) + "$")
+
+        def deco(fn):
+            self.routes.append((method, pat, names, fn))
+            return fn
+        return deco
+
+    def get(self, path):
+        return self._add("GET", path)
+
+    def post(self, path):
+        return self._add("POST", path)
+
+    def put(self, path):
+        return self._add("PUT", path)
+
+    def delete(self, path):
+        return self._add("DELETE", path)
+
+    def dispatch(self, method: str, path: str, query: dict | None = None, body: Any = None):
+        query = query or {}
+        for m, pat, names, fn in self.routes:
+            if m != method:
+                continue
+            mm = pat.match(path)
+            if not mm:
+                continue
+            params = dict(zip(names, mm.groups()))
+            kwargs = {}
+            for pname, p in inspect.signature(fn).parameters.items():
+                ann = p.annotation
+                if isinstance(ann, str):
+                    ann = {"int": int, "str": str, "dict": dict}.get(ann, fn.__globals__.get(ann, ann))
+                if pname in params:
+                    kwargs[pname] = int(params[pname]) if ann is int else params[pname]
+                elif isinstance(ann, type) and issubclass(ann, Model):
+                    kwargs[pname] = ann(body if isinstance(body, dict) else {})
+                elif ann is dict:
+                    kwargs[pname] = body if isinstance(body, dict) else {}
+                elif pname in query:
+                    kwargs[pname] = int(query[pname]) if ann is int else query[pname]
+                elif p.default is not inspect.Parameter.empty:
+                    kwargs[pname] = p.default
+                else:
+                    raise ApiError(422, f"{pname} がありません")
+            return fn(**kwargs)
+        raise ApiError(404, "そのような API はありません")
+
+
+def _calc_row(r) -> dict:
+    d = dict(r)
+    for k in ("job_types", "basis_map", "ecp_map"):
+        d[k] = json.loads(d[k]) if d.get(k) else ([] if k == "job_types" else {})
+    d.pop("structure_json", None)
+    d.pop("detail_json", None)
+    return d
+
+
+class NoteIn(Model):
+    target: str = "calc"
+    target_id: str
+    text: str
+
+
+class GroupConfirmIn(Model):
+    group_id: int
+    name: str
+
+
+class GroupMoveIn(Model):
+    calc_key: str
+    user_group_id: int | None = None
+    new_group_name: str | None = None
+
+
+class EdgeDecisionIn(Model):
+    parent_key: str
+    child_key: str
+    kind: str
+    decision: str  # confirmed / rejected
+
+
+class ManualEdgeIn(Model):
+    parent_key: str
+    child_key: str
+    remove: bool = False
+
+
+class SettingsIn(Model):
+    squid_host: str | None = None
+    squid_workdir: str | None = None
+    local_root: str | None = None
+
+
+
+
+def build_routes(st) -> Router:
+    """st には conn・root（Path）・root_label（表示用）・scanning・progress・last_error・lock・rescan() が要る。"""
+    r = Router()
+
+    def conn():
+        return st.conn
+
+    @r.get("/api/status")
+    def status():
+        c = conn()
+        last = c.execute("SELECT value FROM scan_meta WHERE key='last_scan'").fetchone()
+        exts = {r["ext"]: r["n"] for r in c.execute("SELECT ext, COUNT(*) n FROM files GROUP BY ext ORDER BY n DESC")}
+        errs = [dict(r) for r in c.execute("SELECT path, parse_error FROM files WHERE parse_error IS NOT NULL")]
+        return {"root": st.root_label, "last_scan": json.loads(last["value"]) if last else None, "exts": exts,
+                "n_files": sum(exts.values()), "total_size": c.execute("SELECT COALESCE(SUM(size),0) FROM files").fetchone()[0],
+                "scanning": st.scanning, "progress": st.progress, "parse_errors": errs, "last_error": st.last_error,
+                "todo": todo_mod.counts(c)}
+
+    @r.post("/api/rescan")
+    def rescan():
+        if st.scanning:
+            return {"ok": False, "message": "スキャン中です"}
+        stats = st.rescan()
+        return {"ok": True, "stats": stats}
+
+    @r.get("/api/groups")
+    def groups():
+        c = conn()
+        out = []
+        for g in c.execute("SELECT g.*, (SELECT COUNT(*) FROM calculations c WHERE c.group_id=g.id) n FROM groups g"):
+            out.append(dict(g))
+        return out
+
+    @r.get("/api/groups/{gid}")
+    def group(gid: int):
+        c = conn()
+        g = c.execute("SELECT * FROM groups WHERE id=?", (gid,)).fetchone()
+        if not g:
+            raise ApiError(404, "グループがありません")
+        calcs = [_calc_row(r) for r in c.execute("SELECT * FROM calculations WHERE group_id=? ORDER BY sort_time", (gid,))]
+        ids = {x["id"] for x in calcs}
+        edges = [dict(e) for e in c.execute(
+            "SELECT e.*, p.key parent_key, ch.key child_key, p.display_name parent_name FROM edges e "
+            "JOIN calculations p ON p.id=e.parent_id JOIN calculations ch ON ch.id=e.child_id")]
+        edges_in = [e for e in edges if e["child_id"] in ids]
+        # ツリーの並び（深さ優先）。親が別グループにある場合はその計算を根として扱う
+        children: dict[int, list] = {}
+        has_parent = set()
+        for e in edges_in:
+            if e["parent_id"] in ids:
+                children.setdefault(e["parent_id"], []).append(e)
+                has_parent.add(e["child_id"])
+        by_id = {x["id"]: x for x in calcs}
+        order = []
+        visited = set()
+
+        def visit(cid, depth, via):
+            if cid in visited:
+                return
+            visited.add(cid)
+            row = dict(by_id[cid])
+            row["depth"] = depth
+            row["via"] = via
+            order.append(row)
+            for e in sorted(children.get(cid, []), key=lambda e: by_id[e["child_id"]]["sort_time"] or 0):
+                visit(e["child_id"], depth + 1, {"kind": e["kind"], "confidence": e["confidence"],
+                                                 "confirmed": e["confirmed_by_user"]})
+
+        roots = [x for x in calcs if x["id"] not in has_parent]
+        for r in sorted(roots, key=lambda x: x["sort_time"] or 0):
+            visit(r["id"], 0, None)
+        for x in calcs:
+            if x["id"] not in visited:
+                visit(x["id"], 0, None)
+        ext_parents = [e for e in edges_in if e["parent_id"] not in ids]
+        common = _common_conditions(calcs)
+        return {"group": dict(g), "rows": order, "external_parents": ext_parents, "common": common}
+
+    @r.get("/api/calcs/{cid}")
+    def calc(cid: int):
+        c = conn()
+        r = c.execute("SELECT * FROM calculations WHERE id=?", (cid,)).fetchone()
+        if not r:
+            raise ApiError(404, "計算がありません")
+        d = _calc_row(r)
+        d["structure"] = json.loads(r["structure_json"]) if r["structure_json"] else None
+        d["detail"] = json.loads(r["detail_json"]) if r["detail_json"] else {}
+        d["parents"] = [dict(x) for x in c.execute(
+            "SELECT p.id, p.key, p.display_name, e.kind, e.confidence, e.confirmed_by_user, e.note FROM edges e "
+            "JOIN calculations p ON p.id=e.parent_id WHERE e.child_id=?", (cid,))]
+        d["children"] = [dict(x) for x in c.execute(
+            "SELECT ch.id, ch.key, ch.display_name, e.kind, e.confidence, e.confirmed_by_user, e.note FROM edges e "
+            "JOIN calculations ch ON ch.id=e.child_id WHERE e.parent_id=? ORDER BY ch.sort_time", (cid,))]
+        d["files"] = [dict(x) for x in c.execute(
+            "SELECT f.id, f.path, f.name, f.ext, f.size, f.mtime, f.parse_error, cf.role FROM calc_files cf "
+            "JOIN files f ON f.id=cf.file_id WHERE cf.calc_id=? ORDER BY cf.role, f.path", (cid,))]
+        d["missing"] = [dict(x) for x in c.execute(
+            "SELECT expected_name, expected_dir, kind FROM expected_outputs WHERE calc_id=? AND present_file_id IS NULL",
+            (cid,))]
+        d["opt_steps"] = [dict(x) for x in c.execute("SELECT * FROM opt_steps WHERE calc_id=? ORDER BY step", (cid,))]
+        d["scan_points"] = [dict(x) for x in c.execute("SELECT * FROM scan_points WHERE calc_id=? ORDER BY idx", (cid,))]
+        d["n_freq"] = c.execute("SELECT COUNT(*) FROM frequencies WHERE calc_id=?", (cid,)).fetchone()[0]
+        strongest = c.execute("SELECT freq, ir_intensity FROM frequencies WHERE calc_id=? ORDER BY ir_intensity DESC LIMIT 1",
+                              (cid,)).fetchone()
+        d["strongest_ir"] = dict(strongest) if strongest else None
+        d["nics"] = [dict(x) for x in c.execute("SELECT * FROM nics_points WHERE calc_id=? ORDER BY atom_index", (cid,))]
+        cubes = []
+        for f in d["files"]:
+            if f["role"] == "cube":
+                pj = c.execute("SELECT parsed_json FROM files WHERE id=?", (f["id"],)).fetchone()["parsed_json"]
+                cp = json.loads(pj) if pj else {}
+                mo = (cp.get("mos") or [None])[0]
+                label = _mo_label(mo, d.get("homo_index"))
+                cubes.append({"file_id": f["id"], "name": f["name"], "mo": mo, "label": label, "size": f["size"]})
+        d["cubes"] = cubes
+        sib = [_calc_row(x) for x in c.execute("SELECT * FROM calculations WHERE group_id=?", (r["group_id"],))]
+        d["cautions"] = cautions(d, sib)
+        g = c.execute("SELECT * FROM groups WHERE id=?", (r["group_id"],)).fetchone()
+        d["group"] = dict(g) if g else None
+        return d
+
+    @r.get("/api/files/{fid}/info")
+    def file_info(fid: int):
+        f = conn().execute("SELECT id, path, name, size FROM files WHERE id=?", (fid,)).fetchone()
+        if not f:
+            raise ApiError(404)
+        return dict(f)
+
+    @r.get("/api/todo")
+    def todo():
+        c = conn()
+        sq = todo_mod.squid_list(c)
+        return {"squid": sq, "bad": todo_mod.bad_list(c), "cleanup": todo_mod.cleanup_list(c),
+                "root": get_setting(c, "local_root") or st.root_label, "local_root": get_setting(c, "local_root") or ""}
+
+    @r.post("/api/todo/scp")
+    def scp(body: dict):
+        c = conn()
+        sq = todo_mod.squid_list(c)
+        want = set(body.get("names") or [])
+        items = [i for i in sq["items"] if f"{i['dir']}/{i['name']}" in want]
+        return Text(todo_mod.scp_commands(items, sq["host"], sq["workdir"], get_setting(c, "local_root") or st.root_label,
+                                                       windows=body.get("windows", True)))
+
+    @r.get("/api/settings")
+    def get_settings():
+        c = conn()
+        return {"squid_host": get_setting(c, "squid_host") or "", "squid_workdir": get_setting(c, "squid_workdir") or "",
+                "local_root": get_setting(c, "local_root") or ""}
+
+    @r.put("/api/settings")
+    def put_settings(s: SettingsIn):
+        c = conn()
+        if s.squid_host is not None:
+            set_setting(c, "squid_host", s.squid_host.strip())
+        if s.squid_workdir is not None:
+            set_setting(c, "squid_workdir", s.squid_workdir.strip())
+        if s.local_root is not None:
+            set_setting(c, "local_root", s.local_root.strip())
+        return get_settings()
+
+    @r.put("/api/notes")
+    def put_note(n: NoteIn):
+        c = conn()
+        c.execute("INSERT OR REPLACE INTO notes(target, target_id, text, updated_at) VALUES (?,?,?,?)",
+                  (n.target, n.target_id, n.text, time.time()))
+        if n.target == "calc":
+            c.execute("UPDATE calculations SET memo=? WHERE key=?", (n.text, n.target_id))
+        c.commit()
+        return {"ok": True}
+
+    @r.get("/api/notes")
+    def get_notes(target: str = "folder"):
+        c = conn()
+        return [dict(r) for r in c.execute("SELECT * FROM notes WHERE target=?", (target,))]
+
+    @r.post("/api/groups/confirm")
+    def confirm_group(b: GroupConfirmIn):
+        c = conn()
+        g = c.execute("SELECT * FROM groups WHERE id=?", (b.group_id,)).fetchone()
+        if not g:
+            raise ApiError(404)
+        name = b.name.strip() or g["name"]
+        if g["user_group_id"]:
+            c.execute("UPDATE user_groups SET name=? WHERE id=?", (name, g["user_group_id"]))
+            ug = g["user_group_id"]
+        else:
+            ug = c.execute("INSERT INTO user_groups(name, confirmed, created_at) VALUES (?,1,?)", (name, time.time())).lastrowid
+        for r in c.execute("SELECT key FROM calculations WHERE group_id=?", (b.group_id,)).fetchall():
+            c.execute("INSERT OR REPLACE INTO group_assign(calc_key, user_group_id) VALUES (?,?)", (r["key"], ug))
+        c.commit()
+        from .model.assemble import build
+        build(c, st.root)
+        new = c.execute("SELECT id FROM groups WHERE user_group_id=?", (ug,)).fetchone()
+        return {"ok": True, "group_id": new["id"] if new else None}
+
+    @r.post("/api/groups/move")
+    def move(b: GroupMoveIn):
+        c = conn()
+        ug = b.user_group_id
+        if ug is None:
+            if not (b.new_group_name or "").strip():
+                raise ApiError(400, "移動先がありません")
+            ug = c.execute("INSERT INTO user_groups(name, confirmed, created_at) VALUES (?,1,?)",
+                           (b.new_group_name.strip(), time.time())).lastrowid
+        c.execute("INSERT OR REPLACE INTO group_assign(calc_key, user_group_id) VALUES (?,?)", (b.calc_key, ug))
+        c.commit()
+        from .model.assemble import build
+        build(c, st.root)
+        new = c.execute("SELECT id FROM groups WHERE user_group_id=?", (ug,)).fetchone()
+        return {"ok": True, "group_id": new["id"] if new else None}
+
+    @r.post("/api/edges/decision")
+    def edge_decision(b: EdgeDecisionIn):
+        c = conn()
+        c.execute("INSERT OR REPLACE INTO edge_decisions(parent_key, child_key, kind, decision) VALUES (?,?,?,?)",
+                  (b.parent_key, b.child_key, b.kind, b.decision))
+        c.commit()
+        from .model.assemble import build
+        build(c, st.root)
+        return {"ok": True}
+
+    @r.post("/api/edges/manual")
+    def manual_edge(b: ManualEdgeIn):
+        c = conn()
+        if b.remove:
+            c.execute("DELETE FROM manual_edges WHERE parent_key=? AND child_key=?", (b.parent_key, b.child_key))
+        else:
+            c.execute("INSERT OR REPLACE INTO manual_edges(parent_key, child_key, created_at) VALUES (?,?,?)",
+                      (b.parent_key, b.child_key, time.time()))
+        c.commit()
+        from .model.assemble import build
+        build(c, st.root)
+        return {"ok": True}
+
+    @r.get("/api/compare/diagrams")
+    def diagrams():
+        c = conn()
+        with st.lock:
+            return compare_mod.list_diagrams(c)
+
+    @r.post("/api/compare/diagrams")
+    def save_diagram(body: dict):
+        c = conn()
+        did = compare_mod.save_diagram(c, body.get("id"), body.get("title") or "反応エネルギー図", body.get("spec") or {})
+        return {"id": did}
+
+    @r.delete("/api/compare/diagrams/{did}")
+    def delete_diagram(did: int):
+        compare_mod.delete_diagram(conn(), did)
+        return {"ok": True}
+
+    @r.post("/api/compare/compute")
+    def compute(spec: dict):
+        return compare_mod.compute(conn(), spec)
+
+    @r.get("/api/compare/choices")
+    def choices():
+        return compare_mod.calc_choices(conn())
+
+    @r.get("/api/compare/spin")
+    def spin():
+        return compare_mod.spin_pairs(conn())
+
+    @r.get("/api/search")
+    def search(q: str):
+        c = conn()
+        like = f"%{q}%"
+        rows = c.execute(
+            "SELECT id, display_name, group_id, status, method, main_basis FROM calculations WHERE display_name LIKE ? OR "
+            "title LIKE ? OR method LIKE ? OR main_basis LIKE ? OR memo LIKE ? OR formula LIKE ? ORDER BY sort_time DESC LIMIT 50",
+            (like,) * 6)
+        return [dict(r) for r in rows]
+
+    return r
+
+
+def _mo_label(mo: int | None, homo: int | None) -> str:
+    if mo is None:
+        return "?"
+    if not homo:
+        return f"MO {mo}"
+    d = mo - homo
+    if d == 0:
+        return f"HOMO（MO {mo}）"
+    if d == 1:
+        return f"LUMO（MO {mo}）"
+    if d < 0:
+        return f"HOMO{d}（MO {mo}）"
+    return f"LUMO+{d - 1}（MO {mo}）"
+
+
+def _common_conditions(calcs: list[dict]) -> dict:
+    """グループ内で共通の計算条件（表の下に表示）。"""
+    from .parsers.route import pretty_basis, pretty_method
+
+    def uniq(vals):
+        v = {x for x in vals if x}
+        return v.pop() if len(v) == 1 else None
+
+    m = uniq(c.get("method") for c in calcs)
+    ecp = uniq(json.dumps(c.get("ecp_map"), sort_keys=True) for c in calcs if c.get("ecp_map"))
+    solv = uniq(f"{c.get('solvent_model')}|{c.get('solvent')}" for c in calcs if c.get("solvent_model"))
+    disp = uniq(c.get("dispersion") for c in calcs)
+    out = {}
+    if m:
+        out["method"] = pretty_method(m)
+    if ecp:
+        e = json.loads(ecp)
+        out["ecp"] = "、".join(f"{k} = {pretty_basis(v)}" for k, v in e.items())
+    if solv:
+        a, b = solv.split("|")
+        from .model.summary import solvent_text
+        out["solvent"] = solvent_text(a, b)
+    if disp:
+        out["dispersion"] = disp
+    return out

@@ -1,0 +1,300 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { api, Choice, Diagram, DiagramResult, DiagramSpec, SpinPair } from "../api";
+import { MULT, STATUS, statusLabel } from "../format";
+import EnergyDiagram, { downloadPng, downloadSvg } from "./EnergyDiagram";
+
+const HARTREE_FMT = (v: number | null | undefined) => (v === null || v === undefined ? "—" : (v < 0 ? "−" : "") + Math.abs(v).toFixed(6));
+const KCAL = (v: number | null | undefined) => (v === null || v === undefined ? "—" : (v < 0 ? "−" : "") + Math.abs(v).toFixed(1));
+
+function blankSpec(): DiagramSpec {
+  return { states: [{ label: "出発", calcs: [] }], qty: "G", std1M: true, notes: [] };
+}
+
+export default function ComparePage({ onOpenCalc }: { onOpenCalc: (id: number) => void }) {
+  const [diagrams, setDiagrams] = useState<Diagram[]>([]);
+  const [cur, setCur] = useState<Diagram | null>(null);
+  const [res, setRes] = useState<DiagramResult | null>(null);
+  const [choices, setChoices] = useState<Choice[]>([]);
+  const [spin, setSpin] = useState<SpinPair[]>([]);
+  const [saved, setSaved] = useState(true);
+  const svgRef = useRef<SVGSVGElement>(null);
+
+  useEffect(() => {
+    api.diagrams().then((ds) => {
+      setDiagrams(ds);
+      setCur(ds[0] || { id: 0, title: "反応エネルギー図", spec: blankSpec() });
+    });
+    api.choices().then(setChoices);
+    api.spin().then(setSpin);
+  }, []);
+
+  // 再計算
+  useEffect(() => {
+    if (!cur) return;
+    let live = true;
+    api.compute(cur.spec).then((r) => live && setRes(r));
+    return () => {
+      live = false;
+    };
+  }, [cur]);
+
+  // 自動保存（索引 DB に保存。フォルダには書かない）
+  useEffect(() => {
+    if (!cur || saved) return;
+    const t = setTimeout(async () => {
+      const r = await api.saveDiagram({ id: cur.id || null, title: cur.title, spec: cur.spec });
+      if (!cur.id) setCur((c) => (c ? { ...c, id: r.id } : c));
+      setDiagrams((ds) => {
+        const d = { ...cur, id: r.id };
+        return ds.some((x) => x.id === r.id) ? ds.map((x) => (x.id === r.id ? d : x)) : [...ds, d];
+      });
+      setSaved(true);
+    }, 500);
+    return () => clearTimeout(t);
+  }, [cur, saved]);
+
+  const byKey = useMemo(() => Object.fromEntries(choices.map((c) => [c.key, c])), [choices]);
+  const groupsOfChoices = useMemo(() => {
+    const m = new Map<string, Choice[]>();
+    choices.forEach((c) => {
+      const g = c.group || "その他";
+      if (!m.has(g)) m.set(g, []);
+      m.get(g)!.push(c);
+    });
+    return [...m.entries()];
+  }, [choices]);
+
+  if (!cur) return <p className="pad muted">読み込み中…</p>;
+  const spec = cur.spec;
+  const edit = (f: (s: DiagramSpec) => DiagramSpec, title?: string) => {
+    setCur({ ...cur, title: title ?? cur.title, spec: f(structuredClone(spec)) });
+    setSaved(false);
+  };
+  const setState = (i: number, f: (s: DiagramSpec["states"][number]) => void) =>
+    edit((s) => {
+      f(s.states[i]);
+      return s;
+    });
+  const move = (i: number, d: number) =>
+    edit((s) => {
+      const j = i + d;
+      if (j < 0 || j >= s.states.length) return s;
+      [s.states[i], s.states[j]] = [s.states[j], s.states[i]];
+      return s;
+    });
+
+  const pick = (id: number) => {
+    const d = diagrams.find((x) => x.id === id);
+    if (d) {
+      setCur(d);
+      setSaved(true);
+    }
+  };
+  const newDiagram = () => {
+    setCur({ id: 0, title: "新しい反応エネルギー図", spec: blankSpec() });
+    setSaved(false);
+  };
+  const dup = () => {
+    setCur({ id: 0, title: cur.title + "（コピー）", spec: structuredClone(spec) });
+    setSaved(false);
+  };
+  const del = async () => {
+    if (!cur.id) return;
+    await api.deleteDiagram(cur.id);
+    const rest = diagrams.filter((d) => d.id !== cur.id);
+    setDiagrams(rest);
+    setCur(rest[0] || { id: 0, title: "反応エネルギー図", spec: blankSpec() });
+    setSaved(true);
+  };
+  const exportJson = () => {
+    const blob = new Blob([JSON.stringify({ keisan_note_diagram: 1, title: cur.title, spec }, null, 2)], { type: "application/json" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = fname + ".json";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  };
+  const importJson = async (f: File) => {
+    try {
+      const d = JSON.parse(await f.text());
+      if (!d.spec || !Array.isArray(d.spec.states)) throw new Error("形式が違います");
+      setCur({ id: 0, title: d.title || "読み込んだ図", spec: d.spec });
+      setSaved(false);
+    } catch (e) {
+      alert("読み込めませんでした：" + String((e as Error).message || e));
+    }
+  };
+  const fname = (cur.title || "energy_diagram").replace(/[\\/:*?"<>|\s]+/g, "_") + "_" + spec.qty;
+  const nOk = res?.checks.filter((c) => c.ok === true).length ?? 0;
+  const nWarn = res?.checks.filter((c) => c.ok === false).length ?? 0;
+
+  return (
+    <div className="todo">
+      <section className="card todo-main">
+        <div className="card-head">
+          <select aria-label="エネルギー図を選ぶ" value={cur.id || ""} onChange={(e) => pick(Number(e.target.value))}>
+            {!cur.id && <option value="">（新規・未保存）</option>}
+            {diagrams.map((d) => <option key={d.id} value={d.id}>{d.title}</option>)}
+          </select>
+          <button type="button" onClick={newDiagram}>新規</button>
+          <button type="button" onClick={dup}>複製</button>
+          <button type="button" onClick={del} disabled={!cur.id}>削除</button>
+          <span className="muted small">{saved ? "保存済み" : "保存中…"}</span>
+          <div className="grow" />
+          <div className="seg" role="group" aria-label="エネルギーの種類">
+            {(["G", "H", "E"] as const).map((q) => (
+              <button key={q} type="button" className={spec.qty === q ? "on" : ""} onClick={() => edit((s) => ({ ...s, qty: q }))}>Δ{q}</button>
+            ))}
+          </div>
+          <label className="small row-wrap" title="気体の標準状態（1 atm）から溶液の標準状態（1 M）への補正 RT ln(24.46)。化学種の数が基準と違う状態にだけ効く">
+            <input type="checkbox" checked={spec.std1M} disabled={spec.qty !== "G"}
+              onChange={(e) => edit((s) => ({ ...s, std1M: e.target.checked }))} />1 M 補正
+          </label>
+          <button type="button" onClick={() => svgRef.current && downloadSvg(svgRef.current, fname)}>SVG</button>
+          <button type="button" onClick={() => svgRef.current && downloadPng(svgRef.current, fname)}>PNG</button>
+          <button type="button" onClick={exportJson} title="図の定義（どの計算をどう足すか）を保存。別のパソコンやブラウザ版で読み込めます">定義を保存</button>
+          <label className="filebtn" title="保存した図の定義を読み込む">
+            定義を読み込む
+            <input type="file" accept="application/json,.json" onChange={(e) => { const f = e.target.files?.[0]; if (f) importJson(f); e.target.value = ""; }} />
+          </label>
+        </div>
+        <div className="pad col">
+          <label className="small row-wrap">図のタイトル
+            <input value={cur.title} onChange={(e) => edit((s) => s, e.target.value)} style={{ flex: "1 1 300px" }} />
+          </label>
+          {res && <EnergyDiagram ref={svgRef} res={res} title={cur.title} />}
+          {res && (
+            <div className="muted small">
+              単位 kcal/mol ・ 基準：{spec.states[0]?.label || "1 行目"} ・ 各状態は化学種の和
+              {res.std1M && res.corr ? ` ・ 1 M 補正 ${res.corr.toFixed(2)} kcal/mol × (化学種の数 − 基準の数)、${res.T} K` : ""}
+            </div>
+          )}
+        </div>
+        <div className="table-wrap">
+          <table className="states">
+            <thead>
+              <tr>
+                <th>状態（図のラベル）</th>
+                <th>使う計算（足し算）</th>
+                <th className="num">{spec.qty} / Hartree</th>
+                <th className="num">{res?.label}</th>
+                <th>虚振動</th>
+                <th><span className="sr">並べ替え</span></th>
+              </tr>
+            </thead>
+            <tbody>
+              {spec.states.map((s, i) => {
+                const r = res?.states[i];
+                return (
+                  <tr key={i}>
+                    <td><input aria-label={`状態 ${i + 1} のラベル`} value={s.label} onChange={(e) => setState(i, (x) => { x.label = e.target.value; })} style={{ width: "100%", minWidth: 180 }} /></td>
+                    <td>
+                      <div className="chips">
+                        {s.calcs.map((k, ci) => {
+                          const it = r?.items[ci];
+                          const ch = byKey[k];
+                          return (
+                            <span key={k + ci} className="chip">
+                              {ch ? <a href="#" className="mono" onClick={(e) => { e.preventDefault(); onOpenCalc(ch.id); }}>{ch.name}</a>
+                                : <span className="mono warn-text">{k}</span>}
+                              {it && it.status && it.status !== "normal" && <span className={`pill tiny ${STATUS[it.status]?.cls}`}>{statusLabel(it.status)}</span>}
+                              <button type="button" className="x" aria-label={`${ch?.name || k} を外す`}
+                                onClick={() => setState(i, (x) => { x.calcs.splice(ci, 1); })}>×</button>
+                            </span>
+                          );
+                        })}
+                        <select aria-label="計算を足す" value="" onChange={(e) => e.target.value && setState(i, (x) => { x.calcs.push(e.target.value); })}>
+                          <option value="">＋ 計算を足す</option>
+                          {groupsOfChoices.map(([g, cs]) => (
+                            <optgroup key={g} label={g}>
+                              {cs.map((c) => (
+                                <option key={c.key} value={c.key}>
+                                  {c.name}（{c.formula}・{c.charge}・{MULT[c.mult] || c.mult}・{c.basis}{c.has_g ? "" : "・freqなし"}{c.status !== "normal" ? "・" + statusLabel(c.status) : ""}）
+                                </option>
+                              ))}
+                            </optgroup>
+                          ))}
+                        </select>
+                      </div>
+                      {r && r.missing.length > 0 && <div className="small warn-text">{r.missing.join("、")}</div>}
+                    </td>
+                    <td className="num mono small">{HARTREE_FMT(r?.sum)}</td>
+                    <td className="num mono">{KCAL(r?.rel)}</td>
+                    <td className="small" style={{ whiteSpace: "nowrap" }}>
+                      {r?.items.map((it) => (it.n_imag === null || it.n_imag === undefined ? "—" : it.n_imag === 1 && it.lowest_freq ? `1（${Math.round(it.lowest_freq)}）` : String(it.n_imag))).join(" / ")}
+                    </td>
+                    <td>
+                      <div style={{ display: "flex", gap: 2 }}>
+                      <button type="button" className="mini" aria-label="上へ" onClick={() => move(i, -1)} disabled={i === 0}>↑</button>
+                      <button type="button" className="mini" aria-label="下へ" onClick={() => move(i, 1)} disabled={i === spec.states.length - 1}>↓</button>
+                      <button type="button" className="mini" aria-label="この状態を消す" onClick={() => edit((x) => { x.states.splice(i, 1); return x; })}>×</button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+        <div className="pad col">
+          <div className="row-wrap">
+            <button type="button" onClick={() => edit((s) => { s.states.push({ label: `状態 ${s.states.length + 1}`, calcs: [...(s.states[s.states.length - 1]?.calcs || [])] }); return s; })}>状態を追加</button>
+            <span className="muted small">1 行目が基準（0.0）。TS（虚振動 1 本）の段は赤で描きます。ラベルの「 + 」は図で改行されます。</span>
+          </div>
+        </div>
+      </section>
+      <div className="todo-side">
+        <section className="card">
+          <div className="card-head">
+            <h2>条件チェック</h2>
+            <span className="pill ok">{nOk}項目 OK</span>
+            {nWarn > 0 && <span className="pill part">注意 {nWarn}</span>}
+          </div>
+          {res?.checks.map((c, i) => (
+            <div className="bad" key={i} style={{ flexDirection: "row", gap: 10, alignItems: "flex-start" }}>
+              <span className={`pill ${c.ok === true ? "ok" : c.ok === false ? "part" : "fchk"}`} style={{ marginLeft: 0 }}>
+                {c.ok === true ? "OK" : c.ok === false ? "注意" : "メモ"}
+              </span>
+              <div className="col" style={{ padding: 0, gap: 2 }}>
+                <span>{c.label}</span>
+                <span className="small muted">{c.detail}</span>
+              </div>
+            </div>
+          ))}
+        </section>
+        <section className="card">
+          <div className="card-head">
+            <h2>スピン状態の比較</h2>
+            <span className="muted small">同じ組成・電荷・条件の一重項と三重項（電子エネルギー）</span>
+          </div>
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr><th>分子</th><th>低スピン</th><th>高スピン</th><th className="num">E(高) − E(低)</th></tr>
+              </thead>
+              <tbody>
+                {spin.map((p, i) => (
+                  <tr key={i}>
+                    <td className="small">{p.group}<div className="muted">電荷 {p.charge}・{p.basis}</div></td>
+                    <td className="small">
+                      <a href="#" className="mono" onClick={(e) => { e.preventDefault(); onOpenCalc(p.low.id); }}>{p.low.name}</a>
+                      <div><span className={`pill tiny ${STATUS[p.low.status]?.cls}`} style={{ marginLeft: 0 }}>{statusLabel(p.low.status)}</span></div>
+                    </td>
+                    <td className="small">
+                      <a href="#" className="mono" onClick={(e) => { e.preventDefault(); onOpenCalc(p.high.id); }}>{p.high.name}</a>
+                      <div><span className={`pill tiny ${STATUS[p.high.status]?.cls}`} style={{ marginLeft: 0 }}>{statusLabel(p.high.status)}</span>
+                        {p.high.s2 !== null && <span className="muted"> 〈S²〉 {p.high.s2?.toFixed(3)}{p.high.s2_after !== null ? ` → ${p.high.s2_after?.toFixed(3)}` : ""}</span>}</div>
+                    </td>
+                    <td className={`num mono ${p.provisional ? "warn-text" : ""}`}>{p.provisional ? "暫定 " : ""}{KCAL(p.delta)} kcal/mol</td>
+                  </tr>
+                ))}
+                {spin.length === 0 && <tr><td colSpan={4} className="muted small">同じ条件の一重項・三重項の組はまだありません</td></tr>}
+              </tbody>
+            </table>
+          </div>
+          <p className="pad muted small" style={{ paddingTop: 8 }}>終了行のない計算は最後の SCF エネルギーで「暫定」表示。freq がないので電子エネルギーで比べています。</p>
+        </section>
+      </div>
+    </div>
+  );
+}

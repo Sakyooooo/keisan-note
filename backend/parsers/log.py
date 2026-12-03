@@ -1,0 +1,457 @@
+"""Gaussian 出力ファイル（.log / .out）のパーサー。
+
+ファイルは1行ずつストリームで読み、必要な値だけを拾う（大きな log でもメモリを使いすぎない）。
+"""
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+from .common import formula_from_symbols, open_stream, parse_duration, symbol
+from .route import parse_route
+
+_FLOAT = re.compile(r"-?\d+\.\d+")
+_SCF = re.compile(r"SCF Done:\s+E\((\S+)\)\s+=\s+(-?\d+\.\d+)")
+_ERR_LINK = re.compile(r"Error termination via Lnk1e in .*?l(\d+)\.exe")
+_ERR_REQ = re.compile(r"Error termination request processed by link (\d+)")
+_CHARGE = re.compile(r"Charge\s*=\s*(-?\d+)\s+Multiplicity\s*=\s*(\d+)")
+_NIMAG = re.compile(r"(\d+)\s+imaginary frequencies \(negative Signs\)")
+_S2 = re.compile(r"S\*\*2 before annihilation\s+(-?[\d.]+),\s+after\s+(-?[\d.]+)")
+_S2_PLAIN = re.compile(r"<S\*\*2>=\s*(-?[\d.]+)")
+_ISO = re.compile(r"^\s*(\d+)\s+(\S+)\s+Isotropic\s*=\s*(-?[\d.]+)\s+Anisotropy\s*=\s*(-?[\d.]+)")
+_ZZ = re.compile(r"ZZ=\s*(-?[\d.]+)")
+_SCAN_INIT = re.compile(r"!\s+\S+\s+([RADL]\([\d,]+\))\s+(-?[\d.]+)\s+Scan")
+_TEMP = re.compile(r"Temperature\s+(-?[\d.]+)\s+Kelvin\.\s+Pressure\s+(-?[\d.]+)\s+Atm")
+_DATE = re.compile(r"^\s+(\d{1,2}-[A-Za-z]{3}-\d{4})\s*$")
+
+# 失敗理由のヒントになるメッセージ（log の中から拾う）
+NOTABLE_MESSAGES = (
+    "Bend failed", "Tors failed", "Linear angle in", "FormBX had a problem", "Number of steps exceeded",
+    "Convergence failure", "Problem with the distance matrix", "Small interatomic distances",
+    "Atoms too close", "could not allocate memory", "Erroneous write", "Erroneous read",
+    "Inaccurate quadrature", "Optimization stopped", "Wanted an Integer", "QPErr",
+    "End of file in ZSymb", "Illegal", "malloc failed", "Out-of-memory", "No such file",
+    "Error in internal coordinate system", "Linear search skipped", "Unable to Allocate",
+)
+
+
+def _is_dashes(line: str) -> bool:
+    s = line.strip()
+    return len(s) >= 5 and set(s) == {"-"}
+
+
+class _Step(dict):
+    pass
+
+
+def parse_log(path: str | Path) -> dict:
+    steps: list[dict] = []
+    step = None
+
+    def new_step():
+        nonlocal step
+        step = {"route": None, "normal": False, "error_link": None, "charge": None, "multiplicity": None}
+        steps.append(step)
+
+    new_step()
+
+    res: dict = {
+        "version": None, "run_date": None, "link0": {}, "title": None,
+        "charge": None, "multiplicity": None, "stoichiometry": None, "n_atoms": None,
+        "scf_method": None, "e_scf": None, "n_scf": 0,
+        "opt_steps": [], "opt_completed": 0, "opt_stopped": 0,
+        "frequencies": [], "ir_intensities": [], "n_imag": None,
+        "zpe": None, "e_thermal": None, "h": None, "g": None, "temperature": None, "pressure": None,
+        "s2_before": None, "s2_after": None,
+        "alpha_occ_n": None, "homo_energy": None, "lumo_energy": None,
+        "beta_occ_n": None, "beta_homo_energy": None, "beta_lumo_energy": None,
+        "nmr": [], "cpu_time_s": 0.0, "elapsed_s": 0.0, "finished_at": None,
+        "messages": [], "scan_label": None, "scan_initial": None, "scan_points": [],
+        "geometry": None, "geometry_kind": None, "truncated_tail": None,
+    }
+    messages: dict[str, str] = {}
+    last_scf = None
+    conv_left = 0
+    conv_cur: dict = {}
+    # route / title
+    prev_dash = False
+    route_buf: list[str] | None = None
+    after_route = False
+    title_buf: list[str] | None = None
+    title_done = False
+    # 方位ブロック
+    orient_kind = None
+    orient_skip = 0
+    orient_rows: list = []
+    last_std = None
+    last_inp = None
+    # 軌道エネルギー
+    a_occ: list[float] = []
+    a_virt: list[float] = []
+    b_occ: list[float] = []
+    b_virt: list[float] = []
+    a_block_virt_seen = False
+    b_block_virt_seen = False
+    # NMR
+    nmr_cur = None
+    nmr_left = 0
+    # scan
+    param_table = False
+    pending_point = None
+    freq_block = False
+    tail: list[str] = []
+    saw_header = False
+    n_lines = 0
+
+    with open_stream(path) as fh:
+        for line in fh:
+            n_lines += 1
+            # --- 進行中のブロック ---
+            if orient_kind is not None:
+                if orient_skip > 0:
+                    orient_skip -= 1
+                    continue
+                if _is_dashes(line):
+                    if orient_kind == "std":
+                        last_std = orient_rows
+                    else:
+                        last_inp = orient_rows
+                    orient_kind = None
+                    continue
+                p = line.split()
+                if len(p) >= 6:
+                    try:
+                        orient_rows.append((int(p[1]), float(p[3]), float(p[4]), float(p[5])))
+                    except ValueError:
+                        pass
+                continue
+            if route_buf is not None:
+                if _is_dashes(line):
+                    route = " ".join(route_buf)
+                    step["route"] = route
+                    route_buf = None
+                    after_route = True
+                    prev_dash = True
+                else:
+                    route_buf.append(line.strip())
+                continue
+            if title_buf is not None:
+                if _is_dashes(line):
+                    res["title"] = " ".join(title_buf).strip()
+                    title_buf = None
+                    title_done = True
+                else:
+                    title_buf.append(line.strip())
+                continue
+            if conv_left > 0:
+                p = line.split()
+                if len(p) >= 4 and p[-1] in ("YES", "NO"):
+                    name = " ".join(p[:-3]).lower()
+                    try:
+                        val = float(p[-3].replace("D", "E"))
+                    except ValueError:
+                        val = None
+                    if name.startswith("maximum force"):
+                        conv_cur["max_force"] = val
+                    elif name.startswith("rms     force") or name.startswith("rms force"):
+                        conv_cur["rms_force"] = val
+                    elif name.startswith("maximum displacement"):
+                        conv_cur["max_disp"] = val
+                    elif name.startswith("rms     displacement") or name.startswith("rms displacement"):
+                        conv_cur["rms_disp"] = val
+                    conv_cur.setdefault("flags", []).append(p[-1] == "YES")
+                    conv_left -= 1
+                    if conv_left == 0:
+                        res["opt_steps"].append(conv_cur)
+                    continue
+                conv_left = 0
+                res["opt_steps"].append(conv_cur)
+            if nmr_left > 0:
+                nmr_left -= 1
+                if nmr_left == 0 and nmr_cur is not None:
+                    m = _ZZ.search(line)
+                    if m:
+                        nmr_cur["zz"] = float(m.group(1))
+                    nmr_cur = None
+                continue
+
+            # --- 1行ごとの判定 ---
+            if after_route and not title_done:
+                s = line.strip()
+                if _is_dashes(line):
+                    title_buf = []
+                    after_route = False
+                    continue
+                if s and not re.match(r"^\d+/", s):
+                    after_route = False
+            if line.startswith(" #") and prev_dash and step["route"] is None:
+                route_buf = [line.strip()]
+                prev_dash = False
+                continue
+            prev_dash = _is_dashes(line)
+            if prev_dash:
+                if param_table and pending_point is not None and pending_point.get("_rows"):
+                    param_table = False
+                continue
+
+            if "SCF Done" in line:
+                m = _SCF.search(line)
+                if m:
+                    res["scf_method"] = m.group(1)
+                    last_scf = float(m.group(2))
+                    res["n_scf"] += 1
+                continue
+            if "Converged?" in line and "Threshold" in line:
+                if step["route"] is None or "opt" in step["route"].lower():
+                    conv_left = 4
+                    conv_cur = {"step": len(res["opt_steps"]) + 1, "e_scf": last_scf}
+                continue
+            if line.startswith(" Optimization completed") or line.startswith(" Optimization stopped"):
+                ok = "completed" in line
+                if ok:
+                    res["opt_completed"] += 1
+                else:
+                    res["opt_stopped"] += 1
+                if res["scan_label"] and step is steps[0]:
+                    pending_point = {"converged": ok, "e_scf": last_scf, "value": None, "_rows": 0}
+                    res["scan_points"].append(pending_point)
+                if not ok:
+                    messages.setdefault("Optimization stopped", line.strip())
+                continue
+            if param_table:
+                if line.startswith(" !") and "Definition" not in line:
+                    pending_point["_rows"] += 1
+                    if res["scan_label"] and (" " + res["scan_label"] + " ") in line:
+                        p = line.split()
+                        try:
+                            pending_point["value"] = float(p[3])
+                        except (IndexError, ValueError):
+                            pass
+                        param_table = False
+                continue
+            if "Optimized Parameters" in line and pending_point is not None and pending_point["value"] is None:
+                param_table = True
+                continue
+            if "orientation:" in line:
+                if "Standard orientation:" in line:
+                    orient_kind, orient_skip, orient_rows = "std", 4, []
+                elif "Input orientation:" in line:
+                    orient_kind, orient_skip, orient_rows = "inp", 4, []
+                continue
+            if "eigenvalues --" in line:
+                vals = [float(x) for x in _FLOAT.findall(line.split("--", 1)[1])]
+                if "Alpha  occ." in line:
+                    if a_block_virt_seen:
+                        a_occ, a_virt, a_block_virt_seen = [], [], False
+                    a_occ.extend(vals)
+                elif "Alpha virt." in line:
+                    a_block_virt_seen = True
+                    a_virt.extend(vals)
+                elif "Beta  occ." in line:
+                    if b_block_virt_seen:
+                        b_occ, b_virt, b_block_virt_seen = [], [], False
+                    b_occ.extend(vals)
+                elif "Beta virt." in line:
+                    b_block_virt_seen = True
+                    b_virt.extend(vals)
+                continue
+            if "Isotropic =" in line:
+                m = _ISO.match(line)
+                if m:
+                    nmr_cur = {"atom_index": int(m.group(1)), "el": m.group(2), "iso": float(m.group(3)),
+                               "aniso": float(m.group(4)), "zz": None}
+                    res["nmr"].append(nmr_cur)
+                    nmr_left = 3
+                continue
+            if "Magnetic shielding tensor" in line:
+                res["nmr"] = []
+                continue
+            if " Frequencies --" in line and "---" not in line:
+                res["frequencies"].extend(float(x) for x in _FLOAT.findall(line.split("--", 1)[1]))
+                continue
+            if " IR Inten    --" in line:
+                res["ir_intensities"].extend(float(x) for x in _FLOAT.findall(line.split("--", 1)[1]))
+                continue
+            if "Harmonic frequencies (cm**-1)" in line:
+                res["frequencies"], res["ir_intensities"] = [], []
+                continue
+            if "imaginary frequencies" in line:
+                m = _NIMAG.search(line)
+                if m:
+                    res["n_imag"] = int(m.group(1))
+                continue
+            if "Zero-point correction=" in line:
+                res["zpe"] = float(_FLOAT.findall(line)[0])
+                continue
+            if "Sum of electronic and thermal" in line:
+                v = float(_FLOAT.findall(line)[-1])
+                if "Free Energies" in line:
+                    res["g"] = v
+                elif "Enthalpies" in line:
+                    res["h"] = v
+                else:
+                    res["e_thermal"] = v
+                continue
+            if " Temperature " in line and "Kelvin" in line:
+                m = _TEMP.search(line)
+                if m:
+                    res["temperature"], res["pressure"] = float(m.group(1)), float(m.group(2))
+                continue
+            if "S**2" in line:
+                m = _S2.search(line)
+                if m:
+                    res["s2_before"], res["s2_after"] = float(m.group(1)), float(m.group(2))
+                continue
+            if "Charge =" in line and "Multiplicity" in line:
+                m = _CHARGE.search(line)
+                if m and step["charge"] is None:
+                    step["charge"], step["multiplicity"] = int(m.group(1)), int(m.group(2))
+                    if res["charge"] is None:
+                        res["charge"], res["multiplicity"] = step["charge"], step["multiplicity"]
+                continue
+            if "Stoichiometry" in line:
+                p = line.split()
+                if len(p) >= 2:
+                    res["stoichiometry"] = p[1]
+                continue
+            if res["n_atoms"] is None and "NAtoms=" in line:
+                m = re.search(r"NAtoms=\s*(\d+)", line)
+                if m:
+                    res["n_atoms"] = int(m.group(1))
+                continue
+            if "Scan" in line and line.startswith(" !") and res["scan_label"] is None:
+                m = _SCAN_INIT.search(line)
+                if m:
+                    res["scan_label"] = m.group(1)
+                    res["scan_initial"] = float(m.group(2))
+                continue
+            if "termination" in line:
+                if "Normal termination" in line:
+                    step["normal"] = True
+                    m = re.search(r" at (.+?)\.?\s*$", line)
+                    res["finished_at"] = m.group(1) if m else None
+                    continue
+                m = _ERR_LINK.search(line) or _ERR_REQ.search(line)
+                if m and step["error_link"] is None:
+                    step["error_link"] = int(m.group(1))
+                    continue
+            if "Link1:" in line and "Proceeding to internal job step" in line:
+                new_step()
+                prev_dash = False
+                continue
+            if "Job cpu time" in line:
+                d = parse_duration(line)
+                if d:
+                    res["cpu_time_s"] += d
+                continue
+            if "Elapsed time" in line:
+                d = parse_duration(line)
+                if d:
+                    res["elapsed_s"] += d
+                continue
+            if not saw_header:
+                if line.startswith(" Gaussian ") and ":" in line and "Rev" in line:
+                    res["version"] = line.split(":", 1)[1].split()[0]
+                    continue
+                m = _DATE.match(line)
+                if m and res["version"]:
+                    res["run_date"] = m.group(1)
+                    continue
+                if line.startswith(" %"):
+                    s = line.strip()[1:]
+                    if "=" in s:
+                        k, v = s.split("=", 1)
+                        res["link0"][k.strip().lower()] = v.strip()
+                    continue
+                if step["route"] is not None:
+                    saw_header = True
+            for msg in NOTABLE_MESSAGES:
+                if msg in line and msg not in messages and "polarization" not in line:
+                    messages[msg] = line.strip()
+                    break
+
+    # 末尾の数行（途中で切れた log の確認用）
+    try:
+        with open(path, "rb") as fb:
+            fb.seek(0, 2)
+            size = fb.tell()
+            fb.seek(max(0, size - 600))
+            tail_txt = fb.read().decode("utf-8", errors="replace").replace("\r", "")
+            res["truncated_tail"] = tail_txt.strip().split("\n")[-3:]
+    except OSError:
+        pass
+
+    if res["e_scf"] is None:
+        res["e_scf"] = last_scf
+    # 終了状態
+    res["steps"] = [{k: v for k, v in s.items()} for s in steps]
+    n_normal = sum(1 for s in steps if s["normal"])
+    err = next((s["error_link"] for s in steps if s["error_link"] is not None), None)
+    if err is not None:
+        status = "error"
+    elif n_normal == 0:
+        status = "incomplete"
+    elif n_normal < len(steps):
+        status = "incomplete"
+    else:
+        status = "normal"
+    res["status"] = status
+    res["error_link"] = err
+    res["n_steps"] = len(steps)
+    res["n_normal"] = n_normal
+    res["messages"] = list(messages.values())
+
+    # route（最初のステップ）
+    route = steps[0]["route"] or ""
+    rinfo = parse_route(route) if route else {}
+    job_types = list(rinfo.get("job_types", []))
+    for s in steps[1:]:
+        if s["route"]:
+            jt = parse_route(s["route"]).get("job_types", [])
+            for j in jt:
+                if j not in job_types and j != "sp":
+                    job_types.append(j)
+    if res["scan_label"] and "scan" not in job_types:
+        job_types.append("scan")
+    res["route_info"] = rinfo
+    res["route"] = route
+    res["job_types"] = job_types
+
+    # 構造：最後の Standard orientation（なければ Input orientation）
+    geo = last_std or last_inp
+    if geo:
+        res["geometry_kind"] = "standard" if last_std else "input"
+        res["geometry"] = [{"el": symbol(z) if z > 0 else "Bq", "x": x, "y": y, "z": zz} for z, x, y, zz in geo]
+        if res["n_atoms"] is None:
+            res["n_atoms"] = len([a for a in res["geometry"] if a["el"] != "Bq"])
+    if res["stoichiometry"]:
+        res["formula"] = re.sub(r"\(.*\)$", "", res["stoichiometry"])
+    elif res["geometry"]:
+        res["formula"] = formula_from_symbols([a["el"] for a in res["geometry"]])
+    else:
+        res["formula"] = None
+
+    # 軌道
+    if a_occ:
+        res["alpha_occ_n"] = len(a_occ)
+        res["homo_energy"] = a_occ[-1]
+    if a_virt:
+        res["lumo_energy"] = a_virt[0]
+    if b_occ:
+        res["beta_occ_n"] = len(b_occ)
+        res["beta_homo_energy"] = b_occ[-1]
+    if b_virt:
+        res["beta_lumo_energy"] = b_virt[0]
+
+    # 振動
+    if res["frequencies"]:
+        if res["n_imag"] is None:
+            res["n_imag"] = sum(1 for f in res["frequencies"] if f < 0)
+        res["lowest_freq"] = min(res["frequencies"])
+    else:
+        res["lowest_freq"] = None
+
+    for p in res["scan_points"]:
+        p.pop("_rows", None)
+    res["n_lines"] = n_lines
+    return res

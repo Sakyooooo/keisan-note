@@ -1,0 +1,209 @@
+import { useCallback, useEffect, useState } from "react";
+import { api, Group, GroupDetail, Status } from "./api";
+import { bytes, dateFromEpoch } from "./format";
+import DetailPanel from "./components/DetailPanel";
+import LineagePanel from "./components/LineagePanel";
+import TodoPage from "./components/TodoPage";
+import ComparePage from "./components/ComparePage";
+
+type View = "lineage" | "todo" | "compare";
+
+function readHash() {
+  const h = new URLSearchParams(location.hash.slice(1));
+  return {
+    view: (h.get("v") as View) || "lineage",
+    group: h.get("g") ? Number(h.get("g")) : null,
+    calc: h.get("c") ? Number(h.get("c")) : null,
+  };
+}
+
+export default function App() {
+  const init = readHash();
+  const [status, setStatus] = useState<Status | null>(null);
+  const [groups, setGroups] = useState<Group[]>([]);
+  const [view, setView] = useState<View>(init.view);
+  const [groupId, setGroupId] = useState<number | null>(init.group);
+  const [gd, setGd] = useState<GroupDetail | null>(null);
+  const [calcId, setCalcId] = useState<number | null>(init.calc);
+  const [scanning, setScanning] = useState(false);
+  const [q, setQ] = useState("");
+  const [hits, setHits] = useState<{ id: number; display_name: string; group_id: number; status: string }[]>([]);
+  const [folderNote, setFolderNote] = useState("");
+  const [err, setErr] = useState<string | null>(null);
+
+  const loadAll = useCallback(async (preferGroup?: number | null) => {
+    try {
+      const [s, gs] = await Promise.all([api.status(), api.groups()]);
+      setStatus(s);
+      setGroups(gs);
+      const want = preferGroup ?? groupId;
+      const gid = gs.find((g) => g.id === want)?.id ?? gs.slice().sort((a, b) => b.n - a.n)[0]?.id ?? null;
+      setGroupId(gid);
+      if (gid !== null) setGd(await api.group(gid));
+      setErr(null);
+    } catch (e) {
+      setErr(String(e));
+    }
+  }, [groupId]);
+
+  useEffect(() => {
+    loadAll(init.group);
+    api.notes("folder").then((ns) => setFolderNote(ns.find((n) => n.target_id === "root")?.text || ""));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    const p = new URLSearchParams();
+    p.set("v", view);
+    if (groupId !== null) p.set("g", String(groupId));
+    if (calcId !== null) p.set("c", String(calcId));
+    history.replaceState(null, "", "#" + p.toString());
+  }, [view, groupId, calcId]);
+
+  const pickGroup = async (id: number) => {
+    setView("lineage");
+    setGroupId(id);
+    setCalcId(null);
+    setGd(await api.group(id));
+  };
+
+  const openCalc = async (id: number, gid?: number) => {
+    setView("lineage");
+    setCalcId(id);
+    let g = gid;
+    if (g === undefined) {
+      const c = await api.calc(id);
+      g = c.group_id;
+    }
+    if (g !== groupId || !gd) {
+      setGroupId(g);
+      setGd(await api.group(g));
+    }
+  };
+
+  const rescan = async () => {
+    setScanning(true);
+    try {
+      await api.rescan();
+      await loadAll();
+    } finally {
+      setScanning(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!q.trim()) {
+      setHits([]);
+      return;
+    }
+    const t = setTimeout(() => api.search(q.trim()).then(setHits), 200);
+    return () => clearTimeout(t);
+  }, [q]);
+
+  const todo = status?.todo;
+  return (
+    <div className="app">
+      <header className="top">
+        <div className="brand">計算ノート</div>
+        <div className="root mono" title="読み取り専用で開いています">{status?.root || "…"}</div>
+        {status && (
+          <div className="muted small">
+            {status.n_files}ファイル ・ {bytes(status.total_size)} ・ log {status.exts[".log"] || 0}件
+            {status.last_scan && ` ・ 最終スキャン ${dateFromEpoch(status.last_scan.finished_at)}（${status.last_scan.elapsed_s} 秒）`}
+          </div>
+        )}
+        <div className="grow" />
+        <nav className="tabs" aria-label="画面">
+          <button type="button" className={view === "lineage" ? "on" : ""} onClick={() => setView("lineage")}>系譜</button>
+          <button type="button" className={view === "todo" ? "on" : ""} onClick={() => setView("todo")}>
+            要対応{todo ? `（${todo.squid_log + todo.incomplete + todo.error}）` : ""}
+          </button>
+          <button type="button" className={view === "compare" ? "on" : ""} onClick={() => setView("compare")}>比較</button>
+          <button type="button" disabled title="Phase 2 で実装">スキャン</button>
+        </nav>
+        <div className="search">
+          <label htmlFor="q" className="small muted">検索</label>
+          <input id="q" type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="計算名・汎関数・基底・メモ・組成式" />
+          {hits.length > 0 && (
+            <ul className="hits card">
+              {hits.map((h) => (
+                <li key={h.id}>
+                  <button type="button" onClick={() => { setQ(""); openCalc(h.id, h.group_id); }}>
+                    <span className="mono">{h.display_name}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+        <button type="button" onClick={rescan} disabled={scanning}>{scanning ? "スキャン中…" : "再スキャン"}</button>
+      </header>
+      {err && <div className="note note-err">サーバーに接続できません：{err}。keisan-note が動いているか確認してください。</div>}
+      {status && status.parse_errors.length > 0 && (
+        <div className="note note-warn">
+          読めなかったファイルが {status.parse_errors.length} 件：
+          {status.parse_errors.slice(0, 5).map((p) => `${p.path}（${p.parse_error}）`).join("、")}
+        </div>
+      )}
+      <div className="body">
+        <nav className="side" aria-label="分子グループ">
+          <div className="side-label">分子</div>
+          {groups.map((g) => (
+            <a key={g.id} href="#" className={`side-item ${g.id === groupId && view === "lineage" ? "on" : ""}`}
+              onClick={(e) => { e.preventDefault(); pickGroup(g.id); }}>
+              <span>
+                {g.name}
+                {!g.confirmed && <span className="auto" title={`自動推定：${g.rule}`}>推定</span>}
+              </span>
+              <span className="mono muted small">{g.n}</span>
+            </a>
+          ))}
+          <div className="side-label">要対応</div>
+          {todo && (
+            <>
+              <a href="#" className="side-item" onClick={(e) => { e.preventDefault(); setView("todo"); }}>
+                <span>SQUIDから取得</span><span className="pill fchk">{todo.squid_log}</span>
+              </a>
+              <a href="#" className="side-item" onClick={(e) => { e.preventDefault(); setView("todo"); }}>
+                <span>未完了</span><span className="pill part">{todo.incomplete}</span>
+              </a>
+              <a href="#" className="side-item" onClick={(e) => { e.preventDefault(); setView("todo"); }}>
+                <span>エラー終了</span><span className="pill err">{todo.error}</span>
+              </a>
+              <a href="#" className="side-item" onClick={(e) => { e.preventDefault(); setView("todo"); }}>
+                <span>整理候補</span><span className="pill nolog">{todo.cleanup}</span>
+              </a>
+            </>
+          )}
+          <div className="side-label">フォルダのメモ</div>
+          <textarea className="folder-note" rows={4} value={folderNote} placeholder="フォルダ全体のメモ"
+            onChange={(e) => setFolderNote(e.target.value)} onBlur={() => api.saveNote("folder", "root", folderNote)} />
+        </nav>
+        <main className="main">
+          {view === "todo" ? (
+            <TodoPage onOpenCalc={(id) => openCalc(id)} />
+          ) : view === "compare" ? (
+            <ComparePage onOpenCalc={(id) => openCalc(id)} />
+          ) : (
+            <div className="split">
+              {gd ? (
+                <LineagePanel key={gd.group.id + ":" + gd.group.name} data={gd} selected={calcId} onSelect={(id) => setCalcId(id)}
+                  onChanged={(g) => loadAll(g ?? groupId)} />
+              ) : (
+                <section className="card lineage"><p className="pad muted">読み込み中…</p></section>
+              )}
+              {calcId !== null ? (
+                <DetailPanel calcId={calcId} groups={groups} onSelect={(id, g) => openCalc(id, g)}
+                  onChanged={(g) => loadAll(g ?? groupId)} />
+              ) : (
+                <aside className="card detail">
+                  <p className="pad muted">左の表から計算を選ぶと、3D構造・自動要約・値・ファイルが表示されます。</p>
+                </aside>
+              )}
+            </div>
+          )}
+        </main>
+      </div>
+    </div>
+  );
+}
