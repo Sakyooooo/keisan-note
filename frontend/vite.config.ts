@@ -1,12 +1,36 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
+// ブラウザ版の CSP：読み込んだ計算ファイルを外へ送れないように、通信先をこのサイト自身だけに限る。
+// Vercel では vercel.json のヘッダーでも同じものを送る（変えるときは両方そろえる）。
+// GitHub Pages はヘッダーを付けられないので、ページに <meta> で埋め込む（frame-ancestors は meta では効かないので除く）。
+const WEB_CSP = [
+  "default-src 'self'",
+  "script-src 'self' 'wasm-unsafe-eval'", // Pyodide（WebAssembly）に必要
+  "worker-src 'self' blob:",
+  "connect-src 'self'",
+  "img-src 'self' data: blob:",
+  "style-src 'self' 'unsafe-inline'", // Plotly・3Dmol がスタイルを直接書き込む
+  "font-src 'self' data:",
+  "object-src 'none'",
+  "base-uri 'none'",
+  "form-action 'none'",
+].join("; ");
+
 // ローカル版：ビルド結果は backend/static に置き、Python 側から配信する（利用者は Node 不要）
 // ブラウザ版（--mode web）：dist-web に出力し、GitHub Pages で配信する
 export default defineConfig(({ mode }) => {
   const web = mode === "web";
   return {
-    plugins: [react()],
+    plugins: [
+      react(),
+      {
+        name: "web-csp",
+        apply: "build",
+        transformIndexHtml: (html) =>
+          web ? html.replace('<meta charset="utf-8" />', `<meta charset="utf-8" />\n    <meta http-equiv="Content-Security-Policy" content="${WEB_CSP}" />\n    <meta name="referrer" content="no-referrer" />`) : html,
+      },
+    ],
     base: web ? "./" : "/",
     define: { "import.meta.env.VITE_TARGET": JSON.stringify(web ? "web" : "local") },
     publicDir: web ? "public" : false,
