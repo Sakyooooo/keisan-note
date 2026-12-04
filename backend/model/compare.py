@@ -226,23 +226,25 @@ def seed_presets(conn):
 
 # ---------- 計算 ----------
 
-def _state_structure(s: dict, rows: dict):
-    """図に載せる構造。state["struct"] があればその計算、なければ原子数がいちばん多い化学種。"""
+def _state_structures(s: dict, rows: dict) -> list:
+    """図に載せる構造（状態の化学種を計算の並び順で全部）。state["hide"] にある計算は載せない。
+    古い定義の state["struct"]：""＝載せない、計算のキー＝その計算だけ。"""
     want = s.get("struct")
     if want == "":
-        return None
-    cands = [rows[k] for k in s.get("calcs", []) if k in rows and rows[k]["structure_json"]]
-    if want:
-        cands = [r for r in cands if r["key"] == want] or cands
-    if not cands:
-        return None
-    r = max(cands, key=lambda r: (r["key"] == want, r["n_atoms"] or 0))
-    try:
-        atoms = [a for a in json.loads(r["structure_json"]) if a.get("el") not in ("Bq", "X")]
-    except Exception:
-        return None
-    return {"key": r["key"], "name": r["display_name"], "source": r["structure_source"],
-            "atoms": [[a["el"], round(a["x"], 4), round(a["y"], 4), round(a["z"], 4)] for a in atoms]}
+        return []
+    hide = set(s.get("hide") or [])
+    out = []
+    for k in s.get("calcs", []):
+        r = rows.get(k)
+        if r is None or not r["structure_json"] or k in hide or (want and k != want):
+            continue
+        try:
+            atoms = [a for a in json.loads(r["structure_json"]) if a.get("el") not in ("Bq", "X")]
+        except Exception:
+            continue
+        out.append({"key": k, "name": r["display_name"], "source": r["structure_source"],
+                    "atoms": [[a["el"], round(a["x"], 4), round(a["y"], 4), round(a["z"], 4)] for a in atoms]})
+    return out
 
 
 def compute(conn, spec: dict) -> dict:
@@ -275,7 +277,7 @@ def compute(conn, spec: dict) -> dict:
         is_ts = any(r["n_imag"] == 1 for k in s.get("calcs", []) if (r := rows.get(k)) is not None)
         out_states.append({"label": s.get("label", ""), "items": items, "sum": None if missing or not items else total,
                            "missing": missing, "n_species": len(items), "is_ts": is_ts,
-                           "structure": _state_structure(s, rows)})
+                           "structures": _state_structures(s, rows)})
 
     ref = out_states[0] if out_states else None
     for s in out_states:

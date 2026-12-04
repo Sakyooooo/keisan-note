@@ -1,6 +1,37 @@
 // 計算の最終構造を 2D に投影して、球棒モデルとして SVG に描くための計算。
 export type Atom = [string, number, number, number];
-export type View = { rx?: number; ry?: number; rz?: number };
+export type View = { rx?: number; ry?: number; rz?: number; m?: number[] };
+export type Mat = number[]; // 3×3（行優先）
+
+export const IDENT: Mat = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+export function mul(a: Mat, b: Mat): Mat {
+  const o = new Array(9).fill(0);
+  for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) for (let k = 0; k < 3; k++) o[i * 3 + j] += a[i * 3 + k] * b[k * 3 + j];
+  return o;
+}
+export function rotX(deg: number): Mat {
+  const t = (deg * Math.PI) / 180, c = Math.cos(t), s = Math.sin(t);
+  return [1, 0, 0, 0, c, -s, 0, s, c];
+}
+export function rotY(deg: number): Mat {
+  const t = (deg * Math.PI) / 180, c = Math.cos(t), s = Math.sin(t);
+  return [c, 0, s, 0, 1, 0, -s, 0, c];
+}
+export function rotZ(deg: number): Mat {
+  const t = (deg * Math.PI) / 180, c = Math.cos(t), s = Math.sin(t);
+  return [c, -s, 0, s, c, 0, 0, 0, 1];
+}
+/** view を回転行列にする（古い定義の rx/ry/rz も読む）。 */
+export function viewMat(v?: View): Mat {
+  if (!v) return IDENT;
+  if (v.m && v.m.length === 9) return v.m;
+  return mul(rotZ(v.rz || 0), mul(rotY(v.ry || 0), rotX(v.rx || 0)));
+}
+/** 画面上のドラッグ（px）で回す。横ドラッグ＝縦軸まわり、縦ドラッグ＝横軸まわり。 */
+export function dragRotate(m: Mat, dx: number, dy: number): Mat {
+  const r = mul(rotX(dy * 0.6), rotY(-dx * 0.6));
+  return mul(r, m).map((x) => Math.round(x * 1e5) / 1e5);
+}
 
 const RCOV: Record<string, number> = {
   H: 0.31, B: 0.84, C: 0.76, N: 0.71, O: 0.66, F: 0.57, Si: 1.11, P: 1.07, S: 1.05, Cl: 1.02, Br: 1.2, I: 1.39,
@@ -103,18 +134,15 @@ export function project(atoms: Atom[], view: View = {}, showH = false): Projecte
   }
   ax[2] = cross(ax[0], ax[1]);
 
-  const rad = (d?: number) => ((d || 0) * Math.PI) / 180;
-  const [cx, sx] = [Math.cos(rad(view.rx)), Math.sin(rad(view.rx))];
-  const [cy, sy] = [Math.cos(rad(view.ry)), Math.sin(rad(view.ry))];
-  const [cz, sz] = [Math.cos(rad(view.rz)), Math.sin(rad(view.rz))];
+  const R = viewMat(view);
   const pts: Projected["pts"] = [];
   P.forEach((p, i) => {
     if (hide.has(i)) return;
-    let x = dot(p, ax[0]), y = dot(p, ax[1]), z = dot(p, ax[2]);
-    [y, z] = [y * cx - z * sx, y * sx + z * cx];
-    [x, z] = [x * cy + z * sy, -x * sy + z * cy];
-    [x, y] = [x * cz - y * sz, x * sz + y * cz];
-    pts.push({ el: atoms[i][0], x, y: -y, z, i });
+    const u = [dot(p, ax[0]), -dot(p, ax[1]), -dot(p, ax[2])]; // 画面座標（x 右・y 下・z 奥。右手系のまま）
+    const x = R[0] * u[0] + R[1] * u[1] + R[2] * u[2];
+    const y = R[3] * u[0] + R[4] * u[1] + R[5] * u[2];
+    const z = R[6] * u[0] + R[7] * u[1] + R[8] * u[2];
+    pts.push({ el: atoms[i][0], x, y, z, i });
   });
   const idx = new Map(pts.map((p, k) => [p.i, k]));
   const vb = bonds.filter(([i, j]) => idx.has(i) && idx.has(j)).map(([i, j]) => [idx.get(i)!, idx.get(j)!] as [number, number]);

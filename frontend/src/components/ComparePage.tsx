@@ -170,7 +170,12 @@ export default function ComparePage({ onOpenCalc }: { onOpenCalc: (id: number) =
           <label className="small row-wrap">図のタイトル
             <input value={cur.title} onChange={(e) => edit((s) => s, e.target.value)} style={{ flex: "1 1 300px" }} />
           </label>
-          {res && <EnergyDiagram ref={svgRef} res={res} title={cur.title} structs={spec.structs !== false} showH={!!spec.showH} views={spec.states.map((x) => x.view)} />}
+          {res && <EnergyDiagram ref={svgRef} res={res} title={cur.title} structs={spec.structs !== false} showH={!!spec.showH} views={spec.states.map((x) => x.views)} offsets={spec.states.map((x) => x.offset)}
+            onView={(i, key, v) => setState(i, (x) => { const vs = { ...(x.views || {}) }; if (v) vs[key] = v; else delete vs[key]; x.views = vs; if (!Object.keys(vs).length) delete x.views; })}
+            onOffset={(i, o) => setState(i, (x) => { if (o) x.offset = o; else delete x.offset; })} />}
+          {res && spec.structs !== false && res.states.some((x) => x.structures?.length) && (
+            <div className="muted small">構造は、ドラッグで回転 ・ Shift＋ドラッグで移動 ・ ダブルクリックで元の向きと位置に戻ります。</div>
+          )}
           {res && (
             <div className="muted small">
               単位 kcal/mol ・ 基準：{spec.states[0]?.label || "1 行目"} ・ 各状態は化学種の和
@@ -197,24 +202,9 @@ export default function ComparePage({ onOpenCalc }: { onOpenCalc: (id: number) =
                   <tr key={i}>
                     <td>
                       <input aria-label={`状態 ${i + 1} のラベル`} value={s.label} onChange={(e) => setState(i, (x) => { x.label = e.target.value; })} style={{ width: "100%", minWidth: 180 }} />
-                      {spec.structs !== false && s.calcs.length > 0 && (
+                      {spec.structs !== false && (s.views || s.offset) && (
                         <div className="molctl">
-                          <select aria-label={`状態 ${i + 1} の図に載せる構造`} value={s.struct ?? "auto"}
-                            onChange={(e) => setState(i, (x) => { if (e.target.value === "auto") delete x.struct; else x.struct = e.target.value === "none" ? "" : e.target.value; })}>
-                            <option value="auto">構造：自動{r?.structure ? `（${r.structure.name}）` : ""}</option>
-                            {s.calcs.map((k) => <option key={k} value={k}>構造：{byKey[k]?.name || k}</option>)}
-                            <option value="none">構造：載せない</option>
-                          </select>
-                          {r?.structure && (
-                            <span className="molrot" role="group" aria-label="構造の向き">
-                              {([["rz", -30, "⟲", "左に回す"], ["rz", 30, "⟳", "右に回す"], ["ry", 30, "↔", "横に回す"], ["rx", 30, "↕", "縦に回す"]] as const).map(([ax, d, t, lab]) => (
-                                <button key={t} type="button" className="mini" title={lab} aria-label={lab}
-                                  onClick={() => setState(i, (x) => { const v = { ...(x.view || {}) }; v[ax] = (((v[ax] || 0) + d) % 360 + 360) % 360; x.view = v; })}>{t}</button>
-                              ))}
-                              <button type="button" className="mini" title="向きを元に戻す" aria-label="向きを元に戻す" disabled={!s.view}
-                                onClick={() => setState(i, (x) => { delete x.view; })}>元</button>
-                            </span>
-                          )}
+                          <button type="button" className="mini" onClick={() => setState(i, (x) => { delete x.views; delete x.offset; })}>構造の向き・位置を元に戻す</button>
                         </div>
                       )}
                     </td>
@@ -228,6 +218,18 @@ export default function ComparePage({ onOpenCalc }: { onOpenCalc: (id: number) =
                               {ch ? <a href="#" className="mono" onClick={(e) => { e.preventDefault(); onOpenCalc(ch.id); }}>{ch.name}</a>
                                 : <span className="mono warn-text">{k}</span>}
                               {it && it.status && it.status !== "normal" && <span className={`pill tiny ${STATUS[it.status]?.cls}`}>{statusLabel(it.status)}</span>}
+                              {spec.structs !== false && (
+                                <label className="molchk" title="この化学種の構造を図に載せる">
+                                  <input type="checkbox" checked={s.struct !== "" && !(s.hide || []).includes(k) && (!s.struct || s.struct === k)}
+                                    onChange={(e) => setState(i, (x) => {
+                                      if (x.struct !== undefined) { const only = x.struct; x.hide = x.calcs.filter((c) => only === "" || c !== only); delete x.struct; }
+                                      const h = new Set(x.hide || []);
+                                      if (e.target.checked) h.delete(k); else h.add(k);
+                                      x.hide = [...h];
+                                      if (!x.hide.length) delete x.hide;
+                                    })} />構造
+                                </label>
+                              )}
                               <button type="button" className="x" aria-label={`${ch?.name || k} を外す`}
                                 onClick={() => setState(i, (x) => { x.calcs.splice(ci, 1); })}>×</button>
                             </span>

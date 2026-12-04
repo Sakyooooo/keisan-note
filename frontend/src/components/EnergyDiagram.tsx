@@ -1,6 +1,6 @@
-import { forwardRef } from "react";
+import { forwardRef, useRef, useState } from "react";
 import { DiagramResult } from "../api";
-import { Atom, atomColor, atomRadius, isMetal, project, View } from "./molview";
+import { Atom, atomColor, atomRadius, dragRotate, isMetal, project, Projected, View, viewMat } from "./molview";
 
 // 反応エネルギー図（SVG）。手で作った energy_diagram と同じ形：段ごとの横線・点線の連結・上に値・下にラベル。
 const W = 960;
@@ -23,25 +23,33 @@ function splitLabel(s: string): string[] {
   return [parts[0] + " + " + parts[1], ...parts.slice(2).map((p) => "+ " + p)];
 }
 
-type Props = { res: DiagramResult; title: string; structs?: boolean; showH?: boolean; views?: (View | undefined)[] };
+export type MolViews = Record<string, View>;
+export type Offset = { x: number; y: number };
+type Props = {
+  res: DiagramResult; title: string; structs?: boolean; showH?: boolean;
+  views?: (MolViews | undefined)[]; offsets?: (Offset | undefined)[];
+  onView?: (state: number, key: string, v: View | undefined) => void;
+  onOffset?: (state: number, o: Offset | undefined) => void;
+};
 
-/** 球棒モデル（box の中に収める） */
-function Mol({ atoms, view, showH, x, y, w, h, uid }: { atoms: Atom[]; view?: View; showH: boolean; x: number; y: number; w: number; h: number; uid: string }) {
-  const pr = project(atoms, view, showH);
+/** 球棒モデル。pr（投影済み）を中心 (cx, cy)・倍率 sc で描く。 */
+function Mol({ pr, sc, cx, cy, interactive, onDown, onReset }: {
+  pr: Projected; sc: number; cx: number; cy: number; interactive: boolean;
+  onDown?: (e: React.PointerEvent) => void; onReset?: () => void;
+}) {
   if (!pr.pts.length) return null;
-  const sc = Math.min(w / (pr.maxX - pr.minX || 1), h / (pr.maxY - pr.minY || 1), 40);
-  const ox = x + w / 2 - ((pr.minX + pr.maxX) / 2) * sc;
-  const oy = y + h / 2 - ((pr.minY + pr.maxY) / 2) * sc;
+  const ox = cx - ((pr.minX + pr.maxX) / 2) * sc;
+  const oy = cy - ((pr.minY + pr.maxY) / 2) * sc;
   const X = (v: number) => ox + v * sc;
   const Y = (v: number) => oy + v * sc;
   const bw = Math.max(0.8, Math.min(3, 0.14 * sc));
-  // 奥から順に描く（結合は両端の平均の奥行き）
+  // 奥から順に描く（z は奥が大きい）
   type It = { z: number; el: JSX.Element };
   const items: It[] = [];
   pr.bonds.forEach(([i, j], k) => {
     const a = pr.pts[i], b = pr.pts[j];
     const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
-    items.push({ z: Math.min(a.z, b.z) - 0.01, el: (
+    items.push({ z: Math.max(a.z, b.z) + 0.01, el: (
       <g key={"b" + k}>
         <line x1={X(a.x)} y1={Y(a.y)} x2={X(mx)} y2={Y(my)} stroke={a.el === "H" ? "#B8B8B8" : atomColor(a.el)} strokeWidth={bw} strokeLinecap="round" />
         <line x1={X(mx)} y1={Y(my)} x2={X(b.x)} y2={Y(b.y)} stroke={b.el === "H" ? "#B8B8B8" : atomColor(b.el)} strokeWidth={bw} strokeLinecap="round" />
@@ -60,18 +68,114 @@ function Mol({ atoms, view, showH, x, y, w, h, uid }: { atoms: Atom[]; view?: Vi
         )}
       </g>) });
   });
-  items.sort((a, b) => a.z - b.z);
+  items.sort((a, b) => b.z - a.z);
   const bx = X(pr.minX) - 4, by = Y(pr.minY) - (pr.pts.some((p) => isMetal(p.el)) ? 14 : 4);
   return (
-    <g data-mol={uid}>
+    <g onPointerDown={interactive ? onDown : undefined} onDoubleClick={interactive ? onReset : undefined}
+      style={interactive ? { cursor: "grab", touchAction: "none" } : undefined}>
       <rect x={bx} y={by} width={X(pr.maxX) + 4 - bx} height={Y(pr.maxY) + 4 - by} fill="#FFFFFF" fillOpacity="0.9" rx="6" />
       {items.map((it) => it.el)}
     </g>
   );
 }
 
-const EnergyDiagram = forwardRef<SVGSVGElement, Props>(function EnergyDiagram({ res, title, structs = true, showH = false, views = [] }, ref) {
-  const withMol = structs && res.states.some((s) => s.structure && s.structure.atoms.length);
+type Sz = { w: number; h: number };
+const GAP = 22; // 「+」の幅（px）
+/** 化学種の並べ方（横一列・縦一列・大きいものの下に残りを横一列）から、いちばん大きく描けるものを選ぶ。 */
+function arrange(sz: Sz[], W: number, H: number) {
+  const n = sz.length;
+  const sumW = sz.reduce((a, s) => a + s.w, 0), sumH = sz.reduce((a, s) => a + s.h, 0);
+  const maxW = Math.max(...sz.map((s) => s.w)), maxH = Math.max(...sz.map((s) => s.h));
+  const cands: { sc: number; kind: "row" | "col" | "two" }[] = [
+    { sc: Math.min((W - GAP * (n - 1)) / sumW, H / maxH), kind: "row" },
+    { sc: Math.min(W / maxW, (H - GAP * (n - 1)) / sumH), kind: "col" },
+  ];
+  if (n >= 3) {
+    const rest = sz.slice(1);
+    const rw = rest.reduce((a, s) => a + s.w, 0), rh = Math.max(...rest.map((s) => s.h));
+    cands.push({ sc: Math.min(W / sz[0].w, (W - GAP * (rest.length - 1)) / rw, (H - GAP) / (sz[0].h + rh)), kind: "two" });
+  }
+  const best = cands.reduce((a, b) => (b.sc > a.sc ? b : a));
+  const sc = Math.max(1, Math.min(best.sc, 40));
+  // 各化学種の中心（box の左上が 0,0）と「+」の位置
+  const centers: { x: number; y: number }[] = [];
+  const plus: { x: number; y: number }[] = [];
+  const row = (items: number[], y0: number, rowH: number) => {
+    const tw = items.reduce((a, k) => a + sz[k].w * sc, 0) + GAP * (items.length - 1);
+    let x = (W - tw) / 2;
+    items.forEach((k, j) => {
+      if (j > 0) { plus.push({ x: x + GAP / 2, y: y0 + rowH / 2 }); x += GAP; }
+      centers[k] = { x: x + (sz[k].w * sc) / 2, y: y0 + rowH / 2 };
+      x += sz[k].w * sc;
+    });
+    return tw;
+  };
+  let usedH: number;
+  if (best.kind === "row") {
+    usedH = maxH * sc;
+    row(sz.map((_, k) => k), 0, usedH);
+  } else if (best.kind === "col") {
+    usedH = sumH * sc + GAP * (n - 1);
+    let y = 0;
+    sz.forEach((s, k) => {
+      if (k > 0) { plus.push({ x: W / 2, y: y + GAP / 2 }); y += GAP; }
+      centers[k] = { x: W / 2, y: y + (s.h * sc) / 2 };
+      y += s.h * sc;
+    });
+  } else {
+    const h0 = sz[0].h * sc, rh = Math.max(...sz.slice(1).map((s) => s.h)) * sc;
+    centers[0] = { x: W / 2, y: h0 / 2 };
+    plus.push({ x: W / 2, y: h0 + GAP / 2 });
+    row(sz.slice(1).map((_, k) => k + 1), h0 + GAP, rh);
+    usedH = h0 + GAP + rh;
+  }
+  return { sc, centers, plus, usedH };
+}
+
+const EnergyDiagram = forwardRef<SVGSVGElement, Props>(function EnergyDiagram(
+  { res, title, structs = true, showH = false, views = [], offsets = [], onView, onOffset }, ref) {
+  const withMol = structs && res.states.some((s) => s.structures && s.structures.length);
+  const interactive = !!onView;
+  // ドラッグ中の一時的な向き・位置（離したときに保存する）
+  const [live, setLive] = useState<{ i: number; key?: string; m?: number[]; off?: Offset } | null>(null);
+  const drag = useRef<{ i: number; key: string; move: boolean; x0: number; y0: number; m0: number[]; off0: Offset; k: number; last?: { m?: number[]; off?: Offset } } | null>(null);
+  const svgEl = useRef<SVGSVGElement | null>(null);
+  const setRef = (el: SVGSVGElement | null) => {
+    svgEl.current = el;
+    if (typeof ref === "function") ref(el);
+    else if (ref) (ref as React.MutableRefObject<SVGSVGElement | null>).current = el;
+  };
+  const viewOf = (i: number, key: string): View | undefined =>
+    live && live.i === i && live.key === key && live.m ? { m: live.m } : views[i]?.[key];
+  const offOf = (i: number): Offset => (live && live.i === i && live.off ? live.off : offsets[i] || { x: 0, y: 0 });
+  const startDrag = (i: number, key: string) => (e: React.PointerEvent) => {
+    e.preventDefault();
+    (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
+    const r = svgEl.current?.getBoundingClientRect();
+    drag.current = { i, key, move: e.shiftKey, x0: e.clientX, y0: e.clientY, m0: viewMat(views[i]?.[key]), off0: offsets[i] || { x: 0, y: 0 },
+      k: r && r.width ? W / r.width : 1 };
+  };
+  const onMove = (e: React.PointerEvent) => {
+    const d = drag.current;
+    if (!d) return;
+    const dx = e.clientX - d.x0, dy = e.clientY - d.y0;
+    if (d.move) {
+      const off = { x: Math.round(d.off0.x + dx * d.k), y: Math.round(d.off0.y + dy * d.k) };
+      d.last = { off };
+      setLive({ i: d.i, off });
+    } else {
+      const m = dragRotate(d.m0, dx, dy);
+      d.last = { m };
+      setLive({ i: d.i, key: d.key, m });
+    }
+  };
+  const onUp = () => {
+    const d = drag.current;
+    drag.current = null;
+    if (d?.last?.m) onView?.(d.i, d.key, { m: d.last.m });
+    if (d?.last?.off) onOffset?.(d.i, d.last.off);
+    setLive(null);
+  };
   const H = withMol ? H1 : H0;
   const pts = res.states.map((s, i) => ({ i, v: s.rel, label: s.label, ts: s.is_ts }));
   const vals = pts.map((p) => p.v).filter((v): v is number => v !== null);
@@ -94,7 +198,7 @@ const EnergyDiagram = forwardRef<SVGSVGElement, Props>(function EnergyDiagram({ 
   const fmt = (v: number) => (v < 0 ? "−" : "") + Math.abs(v).toFixed(1);
 
   return (
-    <svg ref={ref} viewBox={`0 0 ${W} ${H}`} xmlns="http://www.w3.org/2000/svg" className="ediag" role="img"
+    <svg ref={setRef} onPointerMove={interactive ? onMove : undefined} onPointerUp={interactive ? onUp : undefined} onPointerCancel={interactive ? onUp : undefined} viewBox={`0 0 ${W} ${H}`} xmlns="http://www.w3.org/2000/svg" className="ediag" role="img"
       aria-label={`${ylabel} の反応エネルギー図：` + pts.map((p) => `${p.label} ${p.v === null ? "値なし" : fmt(p.v)}`).join("、")}
       style={{ fontFamily: "'Segoe UI', 'Yu Gothic UI', 'Meiryo', 'Hiragino Sans', sans-serif" }}>
       <rect x="0" y="0" width={W} height={H} fill="#FFFFFF" />
@@ -118,22 +222,35 @@ const EnergyDiagram = forwardRef<SVGSVGElement, Props>(function EnergyDiagram({ 
         return <line key={"c" + k} x1={cx(a.i) + bar / 2} y1={y(a.v)} x2={cx(p.i) - bar / 2} y2={y(p.v)}
           stroke="#8A8A8A" strokeWidth="1.6" strokeDasharray="5 4" />;
       })}
-      {/* 構造（段の上か下の空いているほう） */}
+      {/* 構造（段の上か下の空いているほう。状態の化学種を「+」でつないで全部） */}
       {withMol && pts.map((p) => {
-        const st = res.states[p.i].structure;
-        if (!st || !st.atoms.length || p.v === null) return null;
+        const sts = res.states[p.i].structures || [];
+        if (!sts.length || p.v === null) return null;
         const v = p.v;
         const nl = splitLabel(p.label).length;
-        const w = Math.min(slot * 0.96, 240);
+        const w = Math.min(slot * 0.98, 300);
         const aboveTop = M.t - 6, aboveBot = y(v) - 40;
         const belowTop = y(v) + 28 + (nl - 1) * 19 + 12, belowBot = M.t + ph + 4;
         const up = aboveBot - aboveTop >= belowBot - belowTop;
         const room = up ? aboveBot - aboveTop : belowBot - belowTop;
-        const h = Math.max(50, Math.min(170, room));
-        const top = up ? aboveBot - h : belowTop;
+        const h = Math.max(60, Math.min(200, room));
+        // 大きさと並べ方は既定の向きで決める（回している間に大きさが変わらないように）
+        const base = sts.map((st) => project(st.atoms as Atom[], undefined, showH));
+        const lay = arrange(base.map((b) => ({ w: b.maxX - b.minX + 0.6, h: b.maxY - b.minY + 0.9 })), w, h);
+        const off = offOf(p.i);
+        const left = cx(p.i) - w / 2 + off.x;
+        const top = (up ? aboveBot - lay.usedH : belowTop) + off.y;
         return (
           <g key={"m" + p.i}>
-            <Mol atoms={st.atoms as Atom[]} view={views[p.i]} showH={showH} x={cx(p.i) - w / 2 + 4} y={top + 4} w={w - 8} h={h - 8} uid={String(p.i)} />
+            {sts.map((st, k) => (
+              <Mol key={st.key + k} pr={project(st.atoms as Atom[], viewOf(p.i, st.key), showH)} sc={lay.sc}
+                cx={left + lay.centers[k].x} cy={top + lay.centers[k].y} interactive={interactive}
+                onDown={startDrag(p.i, st.key)}
+                onReset={() => { onView?.(p.i, st.key, undefined); onOffset?.(p.i, undefined); }} />
+            ))}
+            {lay.plus.map((q, k) => (
+              <text key={"p" + k} x={left + q.x} y={top + q.y + 7} fontSize="20" fontWeight="700" textAnchor="middle" fill="#17191C">+</text>
+            ))}
           </g>
         );
       })}

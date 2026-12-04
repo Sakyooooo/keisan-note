@@ -114,9 +114,15 @@ export type Todo = {
   local_root?: string;
 };
 
-export type StateView = { rx?: number; ry?: number; rz?: number };
+export type StateView = { rx?: number; ry?: number; rz?: number; m?: number[] };
 export type DiagramSpec = {
-  states: { label: string; calcs: string[]; struct?: string; view?: StateView }[];
+  states: {
+    label: string; calcs: string[];
+    struct?: string; // 古い定義（"" ＝構造を載せない）
+    hide?: string[]; // 構造を載せない計算
+    views?: Record<string, StateView>; // 計算ごとの向き
+    offset?: { x: number; y: number }; // 構造の位置のずらし
+  }[];
   qty: "G" | "H" | "E"; std1M: boolean; notes?: string[]; structs?: boolean; showH?: boolean;
 };
 export type Diagram = { id: number; title: string; spec: DiagramSpec };
@@ -124,7 +130,7 @@ export type DiagramItem = { key: string; id?: number; name: string; value?: numb
 export type DiagramResult = {
   qty: string; label: string; std1M: boolean; T: number; corr: number;
   states: { label: string; items: DiagramItem[]; sum: number | null; rel: number | null; missing: string[]; n_species: number; is_ts: boolean;
-    structure: { key: string; name: string; source: string | null; atoms: [string, number, number, number][] } | null }[];
+    structures: { key: string; name: string; source: string | null; atoms: [string, number, number, number][] }[] }[];
   checks: { ok: boolean | null; label: string; detail: string }[];
 };
 export type Choice = { key: string; id: number; name: string; formula: string; charge: number; mult: number; status: string; has_g: boolean; basis: string; group: string | null };

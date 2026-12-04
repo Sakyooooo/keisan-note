@@ -169,3 +169,5 @@ td.num, th.num { text-align: right; }
 .molctl { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin-top: 6px; }
 .molctl select { max-width: 220px; font-size: 12px; }
 .molrot { display: inline-flex; gap: 2px; }
+.molchk { display: inline-flex; align-items: center; gap: 2px; font-size: 11px; color: var(--muted, #666); margin-left: 4px; }
+.molchk input { margin: 0; }
