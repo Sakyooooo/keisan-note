@@ -187,7 +187,14 @@ def seed_presets(conn):
         return
     if not conn.execute("SELECT 1 FROM calculations LIMIT 1").fetchone():
         return
-    for p in load_presets():
+    presets = load_presets()
+    if not presets:
+        # 手元の定義がなければ、自動で見つけた反応のうち全部の状態がそろっているものを図にする
+        from .autodiagram import find_systems
+        for sysd in find_systems(conn):
+            if sysd["complete"]:
+                save_diagram(conn, None, sysd["title"], sysd["spec"])
+    for p in presets:
         ref = conn.execute("SELECT * FROM calculations WHERE name=? AND status='normal' AND g IS NOT NULL",
                            (p["ref"],)).fetchone()
         if not ref:
@@ -350,8 +357,7 @@ def checks(conn, states, rows: dict, qty: str, notes: list[str]) -> list[dict]:
         if len(set(ch)) > 1:
             add(False, "電荷", "状態ごとに電荷の合計が違う")
 
-    tp = uniq(lambda r: (r["temperature"], r["pressure"]))
-    tp = [x for x in tp if x != (None, None)]
+    tp = sorted({(r["temperature"], r["pressure"]) for r in used if r["temperature"] is not None})
     if qty in ("G", "H"):
         add(len(tp) <= 1, "温度・圧力", (f"{tp[0][0]:g} K・{tp[0][1]:g} atm で統一" if tp else "—") if len(tp) <= 1
             else "混在：" + "、".join(f"{t:g} K/{p:g} atm" for t, p in tp))

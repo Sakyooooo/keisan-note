@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api, Choice, Diagram, DiagramResult, DiagramSpec, SpinPair } from "../api";
+import { api, AutoSystem, Choice, Diagram, DiagramResult, DiagramSpec, SpinPair } from "../api";
 import { MULT, STATUS, statusLabel } from "../format";
 import EnergyDiagram, { downloadPng, downloadSvg } from "./EnergyDiagram";
 
@@ -16,6 +16,7 @@ export default function ComparePage({ onOpenCalc }: { onOpenCalc: (id: number) =
   const [res, setRes] = useState<DiagramResult | null>(null);
   const [choices, setChoices] = useState<Choice[]>([]);
   const [spin, setSpin] = useState<SpinPair[]>([]);
+  const [auto, setAuto] = useState<AutoSystem[]>([]);
   const [saved, setSaved] = useState(true);
   const svgRef = useRef<SVGSVGElement>(null);
 
@@ -26,6 +27,7 @@ export default function ComparePage({ onOpenCalc }: { onOpenCalc: (id: number) =
     });
     api.choices().then(setChoices);
     api.spin().then(setSpin);
+    api.auto().then(setAuto);
   }, []);
 
   // 再計算
@@ -244,6 +246,36 @@ export default function ComparePage({ onOpenCalc }: { onOpenCalc: (id: number) =
         </div>
       </section>
       <div className="todo-side">
+        <section className="card">
+          <div className="card-head">
+            <h2>自動で見つけた反応</h2>
+            <span className="muted small">原子の数がそろう計算の組み合わせを探しました</span>
+          </div>
+          {auto.length === 0 && <p className="pad muted small" style={{ paddingTop: 10 }}>同じ条件で原子数がそろう組み合わせは見つかりませんでした。</p>}
+          {auto.map((a, i) => (
+            <div className="bad" key={i}>
+              <div className="row-wrap">
+                <strong>{a.title}</strong>
+                <span className={`pill ${a.complete ? "ok" : "part"}`}>{a.complete ? "全部そろっている" : `図にできる状態 ${a.n_ready} / ${a.n_states}`}</span>
+              </div>
+              <div className="small muted">{a.conditions} ・ 合計 {a.total}</div>
+              <ol className="small auto-states">
+                {a.spec.states.map((s, k) => <li key={k} className="mono">{s.label}</li>)}
+              </ol>
+              {a.missing.length > 0 && (
+                <div className="small">
+                  <div className="warn-text" style={{ fontWeight: 600 }}>足りないもの</div>
+                  <ul className="auto-missing">{a.missing.map((m, k) => <li key={k}>{m}</li>)}</ul>
+                </div>
+              )}
+              <div>
+                <button type="button" onClick={() => { setCur({ id: 0, title: a.title, spec: structuredClone(a.spec) }); setSaved(false); window.scrollTo({ top: 0 }); }}>
+                  この組み合わせで図を作る
+                </button>
+              </div>
+            </div>
+          ))}
+        </section>
         <section className="card">
           <div className="card-head">
             <h2>条件チェック</h2>

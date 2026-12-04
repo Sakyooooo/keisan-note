@@ -123,6 +123,7 @@ export type DiagramResult = {
   checks: { ok: boolean | null; label: string; detail: string }[];
 };
 export type Choice = { key: string; id: number; name: string; formula: string; charge: number; mult: number; status: string; has_g: boolean; basis: string; group: string | null };
+export type AutoSystem = { title: string; conditions: string; total: string; spec: DiagramSpec; missing: string[]; n_states: number; n_ready: number; complete: boolean };
 export type SpinPair = {
   group: string; formula: string; charge: number; method: string; basis: string; delta: number; provisional: boolean; has_g: boolean;
   low: { id: number; name: string; mult: number; status: string; s2: number | null; s2_after: number | null };
@@ -186,5 +187,6 @@ export const api = {
   compute: (spec: DiagramSpec) => post<DiagramResult>("/api/compare/compute", spec),
   choices: () => get<Choice[]>("/api/compare/choices"),
   spin: () => get<SpinPair[]>("/api/compare/spin"),
+  auto: () => get<AutoSystem[]>("/api/compare/auto"),
   rawText: async (fileId: number) => (IS_WEB ? readFileText(fileId) : (await fetch(`/api/files/${fileId}/raw`)).text()),
 };

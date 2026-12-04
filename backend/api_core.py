@@ -403,6 +403,11 @@ def build_routes(st) -> Router:
     def choices():
         return compare_mod.calc_choices(conn())
 
+    @r.get("/api/compare/auto")
+    def auto():
+        from .model.autodiagram import find_systems
+        return find_systems(conn())
+
     @r.get("/api/compare/spin")
     def spin():
         return compare_mod.spin_pairs(conn())

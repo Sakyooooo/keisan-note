@@ -163,3 +163,5 @@ td.num, th.num { text-align: right; }
 .filebtn:hover { background: #f1f1ed; }
 .filebtn input { position: absolute; width: 1px; height: 1px; opacity: 0; }
 .filebtn:focus-within { outline: 2px solid var(--link); outline-offset: 1px; }
+.auto-states { margin: 4px 0; padding-left: 20px; line-height: 1.7; }
+.auto-missing { margin: 2px 0 4px; padding-left: 18px; line-height: 1.7; }

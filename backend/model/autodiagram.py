@@ -1,0 +1,329 @@
+"""エネルギー図の自動作成と「足りない計算」の洗い出し。
+
+考え方
+1. 計算条件（汎関数・主基底・溶媒・分散補正）ごとに、構造の計算（opt / freq / ts / scan）を集める。
+2. 組成式と電荷が同じものを1つの「化学種の枠」にまとめる（前駆錯体・TS・生成物は同じ枠）。
+3. 枠を最大 3 つ足した組み合わせのうち、原子と電荷の合計が同じになるものを1つの反応系とみなす。
+   例：出発錯体＋基質 ＝ 配位子が外れた錯体＋配位子＋基質 ＝（前駆錯体／TS／生成物）＋配位子
+4. 各状態について、使える計算（正常終了・freq あり）があれば図にし、なければ何が足りないかを書く。
+"""
+from __future__ import annotations
+
+import itertools
+import json
+import re
+from collections import Counter
+
+from .compare import _formula_counts, _formula_str, _solv_text
+
+STATUS_MISSING = {
+    "no_log": "log 未取得（SQUID から取ってくる）",
+    "incomplete": "終了行なし（計算中か時間切れ。続きの計算が要る）",
+    "error": "エラー終了（計算し直しが要る）",
+    "not_run": "まだ計算していない（.com だけ）",
+    "fchk_only": "log がない（fchk だけ）",
+}
+BEFORE_WORDS = re.compile(r"pre|react|start|complex|int(?!er)|adduct", re.I)
+AFTER_WORDS = re.compile(r"prod|after|final|cyclo|ring|insert", re.I)
+MAX_SPECIES = 3
+
+
+def _jt(r) -> list[str]:
+    try:
+        return json.loads(r["job_types"] or "[]")
+    except ValueError:
+        return []
+
+
+def _is_structure(r) -> bool:
+    j = _jt(r)
+    return any(x in j for x in ("opt", "freq", "ts", "scan"))
+
+
+def _cls_key(r) -> tuple:
+    return ((r["method"] or "").lower(), (r["main_basis"] or "").lower(), (r["solvent_model"] or "").lower(),
+            (r["solvent"] or "").lower(), (r["dispersion"] or "").lower())
+
+
+def _usable(r) -> bool:
+    return r["status"] == "normal" and r["g"] is not None and r["n_imag"] is not None and r["n_imag"] <= 1
+
+
+def _problem(r) -> str:
+    if r["status"] in STATUS_MISSING:
+        return STATUS_MISSING[r["status"]]
+    if "scan" in _jt(r) and r["g"] is None:
+        return "スキャンだけ（最適化と freq がまだ）"
+    if r["g"] is None:
+        return "正常終了だが freq がない（G が出ない）"
+    if r["n_imag"] and r["n_imag"] > 1:
+        return f"虚振動が {r['n_imag']} 本（構造の見直しが要る）"
+    return ""
+
+
+def _rank(r) -> tuple:
+    order = {"normal": 0, "incomplete": 1, "no_log": 2, "fchk_only": 3, "error": 4, "not_run": 5}
+    return (order.get(r["status"], 9), r["g"] is None, "scan" in _jt(r), -(r["sort_time"] or 0))
+
+
+def _pretty_cls(r) -> str:
+    from ..parsers.route import pretty_method
+    disp = f"、{r['dispersion']}" if r["dispersion"] else ""
+    return f"{pretty_method(r['method'])}/{r['main_basis']}、{_solv_text(r)}{disp}"
+
+
+class Slot:
+    """組成式＋電荷が同じ計算の集まり（同じ条件の中で）。"""
+
+    def __init__(self, formula: str, charge: int):
+        self.formula, self.charge = formula, charge
+        self.counts = _formula_counts(formula)
+        self.calcs: list = []
+
+    @property
+    def size(self) -> int:
+        return sum(self.counts.values())
+
+    def usable(self):
+        return [r for r in self.calcs if _usable(r)]
+
+    def ts(self):
+        return [r for r in self.usable() if r["n_imag"] == 1]
+
+    def stable(self):
+        """安定構造の候補。同じ構造の opt と freq が両方あれば freq（G がある方）を1つだけ。"""
+        out = [r for r in self.usable() if r["n_imag"] == 0]
+        return out
+
+    def best(self):
+        return sorted(self.calcs, key=_rank)[0] if self.calcs else None
+
+
+def _total(slots) -> tuple:
+    c: Counter = Counter()
+    q = 0
+    for s in slots:
+        c += s.counts
+        q += s.charge
+    return (tuple(sorted(c.items())), q)
+
+
+def find_systems(conn) -> list[dict]:
+    rows = [r for r in conn.execute("SELECT c.*, g.name AS gname FROM calculations c LEFT JOIN groups g ON g.id=c.group_id "
+                                    "WHERE c.formula IS NOT NULL AND c.formula != ''")
+            if _is_structure(r)]
+    all_rows = rows
+    classes: dict[tuple, list] = {}
+    for r in rows:
+        if r["main_basis"] and "（" in r["main_basis"]:
+            continue  # 基底が分からないもの（genecp で .com なし等）は条件をそろえられない
+        classes.setdefault(_cls_key(r), []).append(r)
+
+    systems = []
+    for key, rs in classes.items():
+        slots: dict[tuple, Slot] = {}
+        for r in rs:
+            k = (r["formula"], r["charge"] or 0)
+            slots.setdefault(k, Slot(*k)).calcs.append(r)
+        sl = list(slots.values())
+        # 使える計算か、取ってくれば使えそうな計算がある枠だけ
+        sl = [s for s in sl if s.calcs]
+        if len(sl) < 2:
+            continue
+        by_total: dict[tuple, list] = {}
+        for n in range(1, MAX_SPECIES + 1):
+            for combo in itertools.combinations_with_replacement(range(len(sl)), n):
+                ss = [sl[i] for i in combo]
+                by_total.setdefault(_total(ss), []).append(ss)
+        cands = []
+        for tot, states in by_total.items():
+            if len(states) < 2:
+                continue
+            # 同じ化学種が両辺にあるだけの組み合わせ（A+B と A+B）は除く
+            uniq = {tuple(sorted(id(s) for s in st)): st for st in states}
+            states = list(uniq.values())
+            if len(states) < 2:
+                continue
+            # 状態どうしで共通の化学種を除くと同じになる＝実質1つの関係、は残す（解離など）
+            cands.append((tot, states))
+        # 各状態の「大きい化学種」（錯体など）は1つだけ。錯体どうしをまたぐ組み合わせは除く
+        def one_big(st):
+            mx = max(x.size for state in st for x in state)
+            return all(sum(1 for x in state if x.size >= 0.5 * mx) == 1 for state in st)
+        cands = [(t, st) for t, st in cands if one_big(st)]
+        # すべての状態に共通の化学種がある（ただの見物人を足しただけ）ものは除く
+        cands = [(t, st) for t, st in cands
+                 if not set.intersection(*[{id(x) for x in state} for state in st])]
+        # 2つの反応系を足し合わせただけのもの（独立な反応の組み合わせ）は除く
+        def vec(t):
+            c = Counter(dict(t[0]))
+            c["__q"] = t[1] + 1000
+            return c
+        tots = [vec(t) for t, _ in cands]
+        def is_sum(t):
+            v = vec(t)
+            for a in tots:
+                for b in tots:
+                    if a + b - Counter({"__q": 1000}) == v:
+                        return True
+            return False
+        cands = [(t, st) for t, st in cands if not is_sum(t)]
+        # 他の反応系に「同じ化学種を足しただけ」で含まれるものは除く（大きい方を残す）
+        keep = []
+        for tot, states in cands:
+            contained = False
+            for tot2, states2 in cands:
+                if tot2 == tot or len(states2) < len(states):
+                    continue
+                sigs2 = {tuple(sorted(id(s) for s in st)) for st in states2}
+                # states の各状態に、ある1つの枠 X を足すと states2 の状態になるか
+                for x in sl:
+                    if all(tuple(sorted([id(s) for s in st] + [id(x)])) in sigs2 for st in states):
+                        contained = True
+                        break
+                if contained:
+                    break
+            if not contained:
+                keep.append((tot, states))
+        for tot, states in keep:
+            sysd = _describe(conn, tot, states, rs, all_rows)
+            if sysd:
+                systems.append(sysd)
+    systems.sort(key=lambda s: (-s["n_ready"], -s["n_states"], s["title"]))
+    return systems
+
+
+def _describe(conn, tot, states, cls_rows, all_rows) -> dict | None:
+    # いちばん原子の多い枠＝付加体（前駆錯体・TS・生成物）の枠
+    big = max({id(s): s for st in states for s in st}.values(), key=lambda s: s.size)
+    with_big = [st for st in states if big in st]
+    without = [st for st in states if big not in st]
+    if not without or not with_big:
+        # 片側しかない（ただの異性体どうし等）は反応系として扱わない
+        if not (len(with_big) >= 1 and len(without) >= 1):
+            return None
+    without.sort(key=lambda st: (len(st), -max(s.size for s in st)))
+
+    # 付加体の枠を、前駆錯体・TS・生成物に展開
+    def name_of(r):
+        return r["display_name"] or r["name"]
+
+    big_states = []
+    ts = big.ts()
+    stable = big.stable()
+    before = [r for r in stable if BEFORE_WORDS.search(r["name"]) and not AFTER_WORDS.search(r["name"])]
+    after = [r for r in stable if r not in before]
+    order_note = None
+    if stable and not before and not after:
+        after = stable
+    if len(stable) >= 2 and not (before and after):
+        order_note = "前駆錯体と生成物の区別は名前から推定できませんでした。図の行を上下で並べ替えてください。"
+    missing: list[str] = []
+
+    for st in with_big:
+        others = [s for s in st if s is not big]
+        seq = [(r, "pre") for r in before] + [(r, "ts") for r in ts] + [(r, "post") for r in after]
+        if not seq:
+            seq = [(big.best(), "none")]
+        for r, kind in seq:
+            big_states.append((r, kind, others))
+
+    def label_for(rs_):
+        return " + ".join(rs_)
+
+    spec_states = []
+    ready_states = 0
+    seen_missing = set()
+
+    def pick(slot):
+        u = slot.stable() or slot.usable()
+        if u:
+            return u[0], None
+        b = slot.best()
+        return b, _problem(b) if b is not None else "計算がない"
+
+    def add_missing(msg):
+        if msg not in seen_missing:
+            seen_missing.add(msg)
+            missing.append(msg)
+
+    def slot_problem(slot, r, prob):
+        alt = _other_condition(all_rows, slot, cls_rows)
+        txt = f"{name_of(r)}（{slot.formula}）：{prob}"
+        if alt:
+            txt += f"。条件の違う {alt} はある"
+        add_missing(txt)
+
+    for st in without:
+        keys, names, ok = [], [], True
+        for s in sorted(st, key=lambda s: -s.size):
+            r, prob = pick(s)
+            keys.append(r["key"])
+            names.append(name_of(r))
+            if prob:
+                ok = False
+                slot_problem(s, r, prob)
+        spec_states.append({"label": label_for(names), "calcs": keys})
+        ready_states += ok
+    for r, kind, others in big_states:
+        keys, names, ok = [r["key"]], [name_of(r)], True
+        if kind == "none":
+            ok = False
+            names = [f"前駆錯体／TS／生成物（{big.formula}、未計算）"]
+        for s in sorted(others, key=lambda s: -s.size):
+            o, prob = pick(s)
+            keys.append(o["key"])
+            names.append(name_of(o))
+            if prob:
+                ok = False
+                slot_problem(s, o, prob)
+        spec_states.append({"label": label_for(names), "calcs": keys})
+        ready_states += ok
+
+    if not ts:
+        cand = [r for r in big.calcs if "ts" in _jt(r)]
+        scans = [r for r in big.calcs if "scan" in _jt(r)]
+        if cand:
+            r = sorted(cand, key=_rank)[0]
+            add_missing(f"TS（{big.formula}）：{name_of(r)} は {_problem(r) or '虚振動が 1 本ではない'}")
+        else:
+            hint = ""
+            if scans:
+                r = sorted(scans, key=_rank)[0]
+                hint = f"。スキャン {name_of(r)} があるので、" + (
+                    "その log を取ってくると TS の初期構造の手がかりになる" if r["status"] in ("no_log", "incomplete")
+                    else "その最高点から TS 計算を始められる")
+            add_missing(f"TS（{big.formula}、虚振動 1 本）の計算がまだない{hint}")
+        if not stable:
+            add_missing(f"前駆錯体・生成物（{big.formula} の安定構造、freq つき）の計算がまだない")
+    if ts and not before:
+        add_missing(f"前駆錯体（{big.formula} の安定構造、TS の手前）が見つからない")
+    if ts and not after and before:
+        add_missing(f"生成物（{big.formula} の安定構造、TS の先）が見つからない")
+
+    r0 = ts[0] if ts else (stable[0] if stable else big.best())
+    ref_big = max(without[0], key=lambda s: s.size).best() if without else None
+    gname = (r0["gname"] if ts or stable else None) or (ref_big["gname"] if ref_big else None) or big.formula
+    title = f"{gname}：{spec_states[0]['label']} の反応" if spec_states else gname
+    total_c = Counter(dict(tot[0]))
+    return {
+        "title": title,
+        "conditions": _pretty_cls(r0),
+        "total": _formula_str(total_c) + (f"（電荷 {tot[1]}）" if tot[1] else ""),
+        "spec": {"states": spec_states, "qty": "G", "std1M": True,
+                 "notes": [order_note] if order_note else []},
+        "missing": missing,
+        "n_states": len(spec_states),
+        "n_ready": ready_states,
+        "complete": not missing,
+    }
+
+
+def _other_condition(all_rows, slot, cls_rows) -> str:
+    ids = {r["id"] for r in cls_rows}
+    alts = [r for r in all_rows if r["formula"] == slot.formula and (r["charge"] or 0) == slot.charge
+            and r["id"] not in ids and _usable(r)]
+    if not alts:
+        return ""
+    r = alts[0]
+    return f"{r['display_name']}（{r['main_basis']}）"
