@@ -171,3 +171,10 @@ td.num, th.num { text-align: right; }
 .molrot { display: inline-flex; gap: 2px; }
 .molchk { display: inline-flex; align-items: center; gap: 2px; font-size: 11px; color: var(--muted, #666); margin-left: 4px; }
 .molchk input { margin: 0; }
+.pill.orb { background: #EDE7FB; color: #4C2A99; border-color: #D6CAF5; }
+.side-item .pill.orb { margin-left: 6px; }
+.viewer-max { margin-left: 8px; }
+.viewer-src + .viewer-max { margin-left: 8px; }
+.viewer-bar > .viewer-max:first-child, .viewer-bar > button.viewer-max { order: 99; }
+.viewer-full { position: fixed; inset: 0; z-index: 100; margin: 0; padding: 12px 16px; background: #fff; display: flex; flex-direction: column; }
+.viewer-full .viewer { flex: 1; height: auto; }

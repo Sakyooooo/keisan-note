@@ -27,6 +27,7 @@ export default function Viewer3D({ atoms, cubes, source }: { atoms: Atom[] | nul
   const [mode, setMode] = useState<string>("structure");
   const [labels, setLabels] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
+  const [full, setFull] = useState(false);
   const [glError] = useState(() => webglProblem());
   const cubeCache = useRef<Record<number, string>>({});
 
@@ -97,6 +98,17 @@ export default function Viewer3D({ atoms, cubes, source }: { atoms: Atom[] | nul
     };
   }, [atoms, mode, labels, cubes, glError]);
 
+  // 最大化：大きさが変わったら描き直す・Esc で戻る
+  useEffect(() => {
+    const v = viewer.current;
+    if (v) setTimeout(() => { v.resize(); v.render(); }, 30);
+    if (!full) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setFull(false); };
+    window.addEventListener("keydown", onKey);
+    document.body.style.overflow = "hidden";
+    return () => { window.removeEventListener("keydown", onKey); document.body.style.overflow = ""; };
+  }, [full]);
+
   if (glError) {
     return (
       <div className="viewer viewer-error" role="alert">
@@ -111,7 +123,7 @@ export default function Viewer3D({ atoms, cubes, source }: { atoms: Atom[] | nul
   }
 
   return (
-    <div className="viewer-wrap">
+    <div className={`viewer-wrap ${full ? "viewer-full" : ""}`} role={full ? "dialog" : undefined} aria-modal={full || undefined} aria-label={full ? "3D 構造（最大化）" : undefined}>
       <div className="viewer" ref={box} aria-label="3D構造（ドラッグで回転・ホイールで拡大）">
         {!atoms && mode === "structure" && <div className="viewer-empty">構造がありません（log・fchk・座標入りの .com がない）</div>}
         {busy && <div className="viewer-empty">{busy}</div>}
@@ -129,6 +141,9 @@ export default function Viewer3D({ atoms, cubes, source }: { atoms: Atom[] | nul
           原子番号
         </button>
         {source && <span className="viewer-src">{source}</span>}
+        <button type="button" className="viewer-max" onClick={() => setFull(!full)} title={full ? "元の大きさに戻す（Esc）" : "画面いっぱいに表示"}>
+          {full ? "元に戻す（Esc）" : "⛶ 最大化"}
+        </button>
       </div>
     </div>
   );

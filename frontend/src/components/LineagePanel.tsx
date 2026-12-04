@@ -77,6 +77,9 @@ export default function LineagePanel({ data, selected, onSelect, onChanged }: Pr
                     {r.display_name}
                     {r.is_representative ? <span className="star" title="代表結果">★</span> : null}
                     {r.is_copy ? <span className="pill nolog tiny">コピー名</span> : null}
+                    {r.orbitals && r.orbitals.length > 0 && (
+                      <span className="pill orb tiny" title="軌道の cube があります。詳細の 3D 表示で見られます">{r.orbitals.join("・")}</span>
+                    )}
                   </td>
                   <td>{jobKind(r.job_types)}</td>
                   <td className="mono small">{r.main_basis || "?"}</td>

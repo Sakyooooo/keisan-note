@@ -172,9 +172,28 @@ def build_routes(st) -> Router:
     def groups():
         c = conn()
         out = []
+        orb = _orbitals(c)
+        n_orb: dict[int, int] = {}
+        for cid, gid in c.execute("SELECT id, group_id FROM calculations"):
+            if cid in orb:
+                n_orb[gid] = n_orb.get(gid, 0) + 1
         for g in c.execute("SELECT g.*, (SELECT COUNT(*) FROM calculations c WHERE c.group_id=g.id) n FROM groups g"):
-            out.append(dict(g))
+            d = dict(g)
+            d["n_orb"] = n_orb.get(d["id"], 0)
+            out.append(d)
         return out
+
+    @r.get("/api/orbitals")
+    def orbitals():
+        """cube（HOMO・LUMO など）がある計算の一覧。"""
+        c = conn()
+        orb = _orbitals(c)
+        if not orb:
+            return []
+        q = ",".join("?" * len(orb))
+        rows = c.execute(f"SELECT ca.id, ca.display_name, ca.group_id, g.name group_name FROM calculations ca "
+                         f"LEFT JOIN groups g ON g.id=ca.group_id WHERE ca.id IN ({q}) ORDER BY g.name, ca.display_name", list(orb))
+        return [{**dict(r), "orbitals": orb[r["id"]]} for r in rows]
 
     @r.get("/api/groups/{gid}")
     def group(gid: int):
@@ -183,6 +202,9 @@ def build_routes(st) -> Router:
         if not g:
             raise ApiError(404, "グループがありません")
         calcs = [_calc_row(r) for r in c.execute("SELECT * FROM calculations WHERE group_id=? ORDER BY sort_time", (gid,))]
+        orb = _orbitals(c, gid)
+        for x in calcs:
+            x["orbitals"] = orb.get(x["id"], [])
         ids = {x["id"] for x in calcs}
         edges = [dict(e) for e in c.execute(
             "SELECT e.*, p.key parent_key, ch.key child_key, p.display_name parent_name FROM edges e "
@@ -423,6 +445,25 @@ def build_routes(st) -> Router:
         return [dict(r) for r in rows]
 
     return r
+
+
+def _orbitals(c, group_id: int | None = None) -> dict:
+    """計算ごとの cube の軌道名（HOMO・LUMO…）。{calc_id: [名前, …]}"""
+    sql = ("SELECT cf.calc_id, f.parsed_json, ca.homo_index FROM calc_files cf JOIN files f ON f.id=cf.file_id "
+           "JOIN calculations ca ON ca.id=cf.calc_id WHERE cf.role='cube'")
+    args: tuple = ()
+    if group_id is not None:
+        sql += " AND ca.group_id=?"
+        args = (group_id,)
+    out: dict[int, list] = {}
+    for r in c.execute(sql, args):
+        try:
+            cp = json.loads(r["parsed_json"]) if r["parsed_json"] else {}
+        except Exception:
+            cp = {}
+        mo = (cp.get("mos") or [None])[0]
+        out.setdefault(r["calc_id"], []).append((mo if mo is not None else 10**9, _mo_label(mo, r["homo_index"]).split("（")[0]))
+    return {k: [lab for _, lab in sorted(v)] for k, v in out.items()}
 
 
 def _mo_label(mo: int | None, homo: int | None) -> str:

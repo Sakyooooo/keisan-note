@@ -12,7 +12,8 @@ export type Status = {
   todo: { squid_log: number; incomplete: number; error: number; cleanup: number; parse_errors: number };
 };
 
-export type Group = { id: number; gkey: string; name: string; rule: string; confirmed: number; user_group_id: number | null; n: number };
+export type Group = { id: number; gkey: string; name: string; rule: string; confirmed: number; user_group_id: number | null; n: number; n_orb?: number };
+export type OrbitalCalc = { id: number; display_name: string; group_id: number; group_name: string | null; orbitals: string[] };
 
 export type CalcRow = {
   id: number;
@@ -51,6 +52,7 @@ export type CalcRow = {
   n_atoms: number | null;
   is_representative: number;
   is_copy: number;
+  orbitals?: string[];
   summary: string;
   memo: string | null;
   solvent_model: string | null;
@@ -179,6 +181,7 @@ export const api = {
     return post<{ ok: boolean; message?: string }>("/api/rescan", {});
   },
   groups: () => get<Group[]>("/api/groups"),
+  orbitals: () => get<OrbitalCalc[]>("/api/orbitals"),
   group: (id: number) => get<GroupDetail>(`/api/groups/${id}`),
   calc: (id: number) => get<CalcDetail>(`/api/calcs/${id}`),
   todo: () => get<Todo>("/api/todo"),

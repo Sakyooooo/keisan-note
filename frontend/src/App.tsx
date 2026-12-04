@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, Group, GroupDetail, Status } from "./api";
+import { api, Group, GroupDetail, OrbitalCalc, Status } from "./api";
 import { bytes, dateFromEpoch } from "./format";
 import DetailPanel from "./components/DetailPanel";
 import LineagePanel from "./components/LineagePanel";
@@ -29,12 +29,14 @@ export default function App() {
   const [q, setQ] = useState("");
   const [hits, setHits] = useState<{ id: number; display_name: string; group_id: number; status: string }[]>([]);
   const [folderNote, setFolderNote] = useState("");
+  const [orbs, setOrbs] = useState<OrbitalCalc[]>([]);
   const [err, setErr] = useState<string | null>(null);
 
   const loadAll = useCallback(async (preferGroup?: number | null) => {
     try {
-      const [s, gs] = await Promise.all([api.status(), api.groups()]);
+      const [s, gs, os] = await Promise.all([api.status(), api.groups(), api.orbitals()]);
       setStatus(s);
+      setOrbs(os);
       setGroups(gs);
       const want = preferGroup ?? groupId;
       const gid = gs.find((g) => g.id === want)?.id ?? gs.slice().sort((a, b) => b.n - a.n)[0]?.id ?? null;
@@ -154,10 +156,24 @@ export default function App() {
               <span>
                 {g.name}
                 {!g.confirmed && <span className="auto" title={`自動推定：${g.rule}`}>推定</span>}
+                {g.n_orb ? <span className="pill orb tiny" title={`軌道（cube）がある計算 ${g.n_orb} 件`}>軌道</span> : null}
               </span>
               <span className="mono muted small">{g.n}</span>
             </a>
           ))}
+          {orbs.length > 0 && (
+            <>
+              <div className="side-label">軌道（HOMO・LUMO の cube）</div>
+              {orbs.map((o) => (
+                <a key={o.id} href="#" className={`side-item ${o.id === calcId && view === "lineage" ? "on" : ""}`}
+                  title={`${o.group_name || ""} ／ ${o.display_name}`}
+                  onClick={(e) => { e.preventDefault(); openCalc(o.id, o.group_id); }}>
+                  <span className="mono small">{o.display_name}</span>
+                  <span className="pill orb tiny">{o.orbitals.join("・")}</span>
+                </a>
+              ))}
+            </>
+          )}
           <div className="side-label">要対応</div>
           {todo && (
             <>
