@@ -111,3 +111,25 @@ def test_web_entry_scan(tmp_path):
     res = json.loads(web_entry.api("GET", "/api/groups", "{}", ""))
     assert res["status"] == 200 and res["body"]
     os.environ.pop("KEISAN_NOTE_WEB", None)
+
+
+def test_open_shell_orbital_names():
+    """三重項（α 338・β 336、MO 2182 個）の cube 番号から SOMO・β 軌道を正しく名付ける。"""
+    from backend.api_core import _mo_info
+    orb = {"n_alpha": 338, "n_beta": 336, "n_mo": 2182, "open_shell": True, "unrestricted": True}
+    short = {m: _mo_info(m, 338, orb)["short"] for m in (336, 337, 338, 339, 2518, 2519)}
+    assert short == {336: "α HOMO−2", 337: "SOMO1", 338: "SOMO2", 339: "α LUMO", 2518: "β HOMO", 2519: "β LUMO"}
+    assert _mo_info(52, 52, {"n_alpha": 52, "n_beta": 52, "n_mo": 300, "open_shell": False, "unrestricted": False})["short"] == "HOMO"
+    assert _mo_info(53, 52, None)["short"] == "LUMO"
+    # 二重項（制限開殻）は SOMO が 1 つ
+    assert _mo_info(170, 170, {"n_alpha": 170, "n_beta": 169, "n_mo": 500, "open_shell": True, "unrestricted": False})["short"] == "SOMO"
+
+
+def test_log_electron_counts(tmp_path):
+    from backend.parsers.log import parse_log
+    p = tmp_path / "t.log"
+    p.write_text(" Entering Gaussian System\n    338 alpha electrons      336 beta electrons\n"
+                 " NBasis=  2204 RedAO= T EigKep=  1.00D-06  NBF=  2204\n NBsUse=  2182 1.00D-06 EigRej=  9.9D-07 NBFU=  2182\n",
+                 encoding="utf-8")
+    r = parse_log(p)
+    assert (r["n_alpha"], r["n_beta"], r["n_mo"]) == (338, 336, 2182)

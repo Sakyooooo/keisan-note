@@ -177,7 +177,30 @@ export default function DetailPanel({ calcId, groups, onSelect, onChanged }: Pro
             </dd>
           </>
         )}
-        {d.homo_energy !== null && (
+        {d.detail.orb?.open_shell && (
+          <>
+            <dt>電子の数</dt>
+            <dd className="small">
+              α {d.detail.orb.n_alpha} ・ β {d.detail.orb.n_beta}（{d.detail.orb.unrestricted ? "非制限" : "制限開殻"}）
+              {d.detail.orb.n_alpha > d.detail.orb.n_beta && (
+                <span>　SOMO = {d.detail.orb.unrestricted ? "α の " : ""}MO {Array.from({ length: d.detail.orb.n_alpha - d.detail.orb.n_beta }, (_, i) => d.detail.orb!.n_beta + 1 + i).join(", ")}</span>
+              )}
+              {d.detail.orb.unrestricted && <span>　β HOMO = β の MO {d.detail.orb.n_beta}</span>}
+            </dd>
+          </>
+        )}
+        {d.homo_energy !== null && d.detail.orb?.open_shell && (
+          <>
+            <dt>軌道エネルギー</dt>
+            <dd className="mono small">
+              α HOMO（SOMO）{minus(d.homo_energy, 5)} / α LUMO {minus(d.lumo_energy, 5)} Hartree
+              {d.detail.beta_homo_energy != null && (
+                <div>β HOMO {minus(d.detail.beta_homo_energy, 5)} / β LUMO {minus(d.detail.beta_lumo_energy ?? null, 5)} Hartree</div>
+              )}
+            </dd>
+          </>
+        )}
+        {d.homo_energy !== null && !d.detail.orb?.open_shell && (
           <>
             <dt>HOMO / LUMO</dt>
             <dd className="mono small">

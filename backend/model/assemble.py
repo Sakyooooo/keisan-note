@@ -389,6 +389,7 @@ def build(conn: sqlite3.Connection, root: str | Path) -> None:
             "steps": (c["_log"] or {}).get("steps"), "version": (c["_log"] or {}).get("version"),
             "run_date": (c["_log"] or {}).get("run_date"), "beta_homo_energy": (c["_log"] or {}).get("beta_homo_energy"),
             "beta_lumo_energy": (c["_log"] or {}).get("beta_lumo_energy"), "tail": (c["_log"] or {}).get("truncated_tail"),
+            "orb": _orb_info(c),
         }
         cur = conn.execute(
             """INSERT INTO calculations(key, name, display_name, dir, group_id, chk, oldchk, route, job_types, method,
@@ -472,3 +473,22 @@ def build(conn: sqlite3.Connection, root: str | Path) -> None:
     conn.execute("INSERT OR REPLACE INTO scan_meta(key, value) VALUES ('orphan_files', ?)",
                  (json.dumps([f["id"] for f in A.orphans]),))
     conn.commit()
+
+
+def _orb_info(c: dict) -> dict | None:
+    """軌道の数え方：α・β の電子数と MO の数（開殻の cube の β 番号のずれ）。log を優先し、なければ fchk。"""
+    lg, fk = c.get("_log") or {}, c.get("_fchk") or {}
+    na = lg.get("n_alpha") or fk.get("n_alpha") or lg.get("alpha_occ_n")
+    nb = lg.get("n_beta") if lg.get("n_beta") is not None else fk.get("n_beta")
+    if nb is None:
+        nb = lg.get("beta_occ_n")
+    nmo = lg.get("n_mo") or fk.get("n_mo")
+    if not na:
+        return None
+    if nb is None:
+        nb = na
+    mult = c.get("multiplicity")
+    method = (c.get("scf_method") or c.get("method") or "").lower()
+    unrestricted = bool(lg.get("beta_occ_n")) or method.startswith("u") or (na != nb and not method.startswith("ro"))
+    return {"n_alpha": na, "n_beta": nb, "n_mo": nmo, "open_shell": na != nb or (mult or 1) > 1,
+            "unrestricted": unrestricted}

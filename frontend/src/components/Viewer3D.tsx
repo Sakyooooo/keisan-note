@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import * as $3Dmol from "3dmol";
 import { api, Atom } from "../api";
 
-type Cube = { file_id: number; label: string; size: number };
+type Cube = { file_id: number; label: string; short?: string; spin?: string | null; somo?: boolean; size: number };
 
 function webglProblem(): string | null {
   try {
@@ -133,8 +133,8 @@ export default function Viewer3D({ atoms, cubes, source }: { atoms: Atom[] | nul
           構造
         </button>
         {cubes.map((c) => (
-          <button type="button" key={c.file_id} className={mode === String(c.file_id) ? "on" : ""} onClick={() => setMode(String(c.file_id))}>
-            {c.label.replace(/（.*）/, "")}
+          <button type="button" key={c.file_id} className={`${mode === String(c.file_id) ? "on" : ""} ${c.somo ? "somo" : ""} ${c.spin === "beta" ? "beta" : ""}`} title={c.label} onClick={() => setMode(String(c.file_id))}>
+            {c.short || c.label.replace(/（.*）/, "")}
           </button>
         ))}
         <button type="button" className={labels ? "on" : ""} onClick={() => setLabels(!labels)}>

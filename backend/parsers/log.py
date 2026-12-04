@@ -65,6 +65,7 @@ def parse_log(path: str | Path) -> dict:
         "s2_before": None, "s2_after": None,
         "alpha_occ_n": None, "homo_energy": None, "lumo_energy": None,
         "beta_occ_n": None, "beta_homo_energy": None, "beta_lumo_energy": None,
+        "n_alpha": None, "n_beta": None, "n_mo": None,
         "nmr": [], "cpu_time_s": 0.0, "elapsed_s": 0.0, "finished_at": None,
         "messages": [], "scan_label": None, "scan_initial": None, "scan_points": [],
         "geometry": None, "geometry_kind": None, "truncated_tail": None,
@@ -313,6 +314,16 @@ def parse_log(path: str | Path) -> dict:
                 p = line.split()
                 if len(p) >= 2:
                     res["stoichiometry"] = p[1]
+                continue
+            if "NBsUse=" in line:
+                m = re.search(r"NBsUse=\s*(\d+)", line)
+                if m:
+                    res["n_mo"] = int(m.group(1))  # 開殻の cube では β の MO 番号がこの数だけずれる
+                continue
+            if "alpha electrons" in line and "beta electrons" in line:
+                m = re.search(r"(\d+)\s+alpha electrons\s+(\d+)\s+beta electrons", line)
+                if m:
+                    res["n_alpha"], res["n_beta"] = int(m.group(1)), int(m.group(2))
                 continue
             if res["n_atoms"] is None and "NAtoms=" in line:
                 m = re.search(r"NAtoms=\s*(\d+)", line)

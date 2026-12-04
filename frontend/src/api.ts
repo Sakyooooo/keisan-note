@@ -85,6 +85,9 @@ export type CalcDetail = CalcRow & {
     run_date: string | null;
     tail: string[] | null;
     steps: { route: string | null; normal: boolean; error_link: number | null }[] | null;
+    beta_homo_energy?: number | null;
+    beta_lumo_energy?: number | null;
+    orb?: { n_alpha: number; n_beta: number; n_mo: number | null; open_shell: boolean; unrestricted: boolean } | null;
   };
   parents: EdgeRef[];
   children: EdgeRef[];
@@ -95,7 +98,7 @@ export type CalcDetail = CalcRow & {
   n_freq: number;
   strongest_ir: { freq: number; ir_intensity: number } | null;
   nics: { atom_index: number; iso: number; aniso: number; zz: number | null }[];
-  cubes: { file_id: number; name: string; mo: number | null; label: string; size: number }[];
+  cubes: { file_id: number; name: string; mo: number | null; label: string; short?: string; spin?: string | null; somo?: boolean; size: number }[];
   cautions: string[];
   group: Group | null;
 };

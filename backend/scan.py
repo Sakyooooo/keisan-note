@@ -29,7 +29,7 @@ PARSERS = {
     ".cub": parse_cube, ".cube": parse_cube,
     ".mol": parse_structure, ".cif": parse_structure, ".xyz": parse_structure,
 }
-PARSER_VERSION = "7"
+PARSER_VERSION = "8"
 SKIP_DIRS = {".git", "__pycache__", ".ipynb_checkpoints"}
 MB = 1024 * 1024
 

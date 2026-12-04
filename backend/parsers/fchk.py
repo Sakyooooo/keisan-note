@@ -83,6 +83,7 @@ def parse_fchk(path: str | Path, read_orbitals: bool = True) -> dict:
         "n_alpha": scalars.get("Number of alpha electrons"),
         "n_beta": scalars.get("Number of beta electrons"),
         "n_basis": scalars.get("Number of basis functions"),
+        "n_mo": scalars.get("Number of independent functions"),
         "total_energy": scalars.get("Total Energy"),
         "scf_energy": scalars.get("SCF Energy"),
         "s2": scalars.get("S**2"),

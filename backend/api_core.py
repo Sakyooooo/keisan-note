@@ -277,8 +277,10 @@ def build_routes(st) -> Router:
                 pj = c.execute("SELECT parsed_json FROM files WHERE id=?", (f["id"],)).fetchone()["parsed_json"]
                 cp = json.loads(pj) if pj else {}
                 mo = (cp.get("mos") or [None])[0]
-                label = _mo_label(mo, d.get("homo_index"))
-                cubes.append({"file_id": f["id"], "name": f["name"], "mo": mo, "label": label, "size": f["size"]})
+                info = _mo_info(mo, d.get("homo_index"), d["detail"].get("orb"))
+                cubes.append({"file_id": f["id"], "name": f["name"], "mo": mo, "label": info["label"], "short": info["short"],
+                              "spin": info["spin"], "somo": bool(info.get("somo")), "size": f["size"]})
+        cubes.sort(key=lambda x: (x["spin"] == "beta", x["mo"] or 0))
         d["cubes"] = cubes
         sib = [_calc_row(x) for x in c.execute("SELECT * FROM calculations WHERE group_id=?", (r["group_id"],))]
         d["cautions"] = cautions(d, sib)
@@ -449,7 +451,7 @@ def build_routes(st) -> Router:
 
 def _orbitals(c, group_id: int | None = None) -> dict:
     """計算ごとの cube の軌道名（HOMO・LUMO…）。{calc_id: [名前, …]}"""
-    sql = ("SELECT cf.calc_id, f.parsed_json, ca.homo_index FROM calc_files cf JOIN files f ON f.id=cf.file_id "
+    sql = ("SELECT cf.calc_id, f.parsed_json, ca.homo_index, ca.detail_json FROM calc_files cf JOIN files f ON f.id=cf.file_id "
            "JOIN calculations ca ON ca.id=cf.calc_id WHERE cf.role='cube'")
     args: tuple = ()
     if group_id is not None:
@@ -462,23 +464,55 @@ def _orbitals(c, group_id: int | None = None) -> dict:
         except Exception:
             cp = {}
         mo = (cp.get("mos") or [None])[0]
-        out.setdefault(r["calc_id"], []).append((mo if mo is not None else 10**9, _mo_label(mo, r["homo_index"]).split("（")[0]))
+        try:
+            orb = (json.loads(r["detail_json"]) if r["detail_json"] else {}).get("orb")
+        except Exception:
+            orb = None
+        info = _mo_info(mo, r["homo_index"], orb)
+        key = (info["spin"] == "beta", info.get("k") or mo or 10**9)
+        out.setdefault(r["calc_id"], []).append((key, info["short"]))
     return {k: [lab for _, lab in sorted(v)] for k, v in out.items()}
 
 
-def _mo_label(mo: int | None, homo: int | None) -> str:
+def _rel(prefix: str, k: int, top: int) -> str:
+    """占有の一番上 top を基準にした HOMO−n / LUMO+n。"""
+    d = k - top
+    if d <= 0:
+        return f"{prefix}HOMO" + (f"−{-d}" if d else "")
+    return f"{prefix}LUMO" + (f"+{d - 1}" if d > 1 else "")
+
+
+def _mo_info(mo: int | None, homo: int | None, orb: dict | None = None) -> dict:
+    """cube の MO 番号を、軌道の名前にする。
+    開殻（多重度 > 1）では α と β を分けて数える。非制限（U）計算の cube では β 軌道の番号が
+    「MO の数（NBsUse）＋ β の番号」で書かれる（例：MO 2182 個の三重項で β HOMO 336 → mo=2518）。
+    α の電子数 > β の電子数 のとき、β+1〜α 番目の α 軌道が SOMO（一電子占有軌道）。"""
     if mo is None:
-        return "?"
-    if not homo:
-        return f"MO {mo}"
-    d = mo - homo
-    if d == 0:
-        return f"HOMO（MO {mo}）"
-    if d == 1:
-        return f"LUMO（MO {mo}）"
-    if d < 0:
-        return f"HOMO{d}（MO {mo}）"
-    return f"LUMO+{d - 1}（MO {mo}）"
+        return {"short": "?", "label": "?", "spin": None}
+    na = (orb or {}).get("n_alpha") or homo
+    nb = (orb or {}).get("n_beta")
+    nmo = (orb or {}).get("n_mo")
+    if not na:
+        return {"short": f"MO {mo}", "label": f"MO {mo}", "spin": None}
+    if nb is None or (nb == na and not (orb or {}).get("open_shell")):
+        sh = _rel("", mo, na)
+        return {"short": sh, "label": f"{sh}（MO {mo}）", "spin": None}
+    unres = (orb or {}).get("unrestricted", True)
+    if unres and nmo and mo > nmo:
+        k = mo - nmo
+        sh = _rel("β ", k, nb)
+        return {"short": sh, "label": f"{sh}（β の MO {k}、cube の番号 {mo}）", "spin": "beta", "k": k}
+    a = "α " if unres else ""
+    if nb < mo <= na:
+        n_somo = na - nb
+        sh = "SOMO" if n_somo == 1 else f"SOMO{mo - nb}"
+        return {"short": sh, "label": f"{sh}（{_rel(a, mo, na)}、MO {mo}、一電子占有）", "spin": "alpha", "k": mo, "somo": True}
+    sh = _rel(a, mo, na)
+    return {"short": sh, "label": f"{sh}（MO {mo}）", "spin": "alpha", "k": mo}
+
+
+def _mo_label(mo: int | None, homo: int | None, orb: dict | None = None) -> str:
+    return _mo_info(mo, homo, orb)["label"]
 
 
 def _common_conditions(calcs: list[dict]) -> dict:
