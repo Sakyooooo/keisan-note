@@ -2,7 +2,7 @@
 
 **ブラウザ版：https://sakyooooo.github.io/keisan-note/** （Chrome / Edge 推奨。インストール不要）
 
-Vercel でも同じものを公開しています（main への push で自動更新）。
+Vercel 版：**https://keisan-note.vercel.app/** （同じもの。main への push で自動更新）
 
 Gaussian 16 の計算フォルダ（.com / .log / .sh / .fchk / .cub など）を**読み取り専用で**読み込んで、
 系譜・自動要約・3D構造・最適化の収束・「SQUIDから取ってくるファイル」を一覧するローカル Web アプリです。
