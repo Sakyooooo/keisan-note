@@ -226,6 +226,25 @@ def seed_presets(conn):
 
 # ---------- 計算 ----------
 
+def _state_structure(s: dict, rows: dict):
+    """図に載せる構造。state["struct"] があればその計算、なければ原子数がいちばん多い化学種。"""
+    want = s.get("struct")
+    if want == "":
+        return None
+    cands = [rows[k] for k in s.get("calcs", []) if k in rows and rows[k]["structure_json"]]
+    if want:
+        cands = [r for r in cands if r["key"] == want] or cands
+    if not cands:
+        return None
+    r = max(cands, key=lambda r: (r["key"] == want, r["n_atoms"] or 0))
+    try:
+        atoms = [a for a in json.loads(r["structure_json"]) if a.get("el") not in ("Bq", "X")]
+    except Exception:
+        return None
+    return {"key": r["key"], "name": r["display_name"], "source": r["structure_source"],
+            "atoms": [[a["el"], round(a["x"], 4), round(a["y"], 4), round(a["z"], 4)] for a in atoms]}
+
+
 def compute(conn, spec: dict) -> dict:
     qty = spec.get("qty", "G")
     col = QTY_COL.get(qty, "g")
@@ -255,7 +274,8 @@ def compute(conn, spec: dict) -> dict:
                           "n_imag": r["n_imag"], "lowest_freq": r["lowest_freq"], "formula": r["formula"]})
         is_ts = any(r["n_imag"] == 1 for k in s.get("calcs", []) if (r := rows.get(k)) is not None)
         out_states.append({"label": s.get("label", ""), "items": items, "sum": None if missing or not items else total,
-                           "missing": missing, "n_species": len(items), "is_ts": is_ts})
+                           "missing": missing, "n_species": len(items), "is_ts": is_ts,
+                           "structure": _state_structure(s, rows)})
 
     ref = out_states[0] if out_states else None
     for s in out_states:

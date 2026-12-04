@@ -152,6 +152,12 @@ export default function ComparePage({ onOpenCalc }: { onOpenCalc: (id: number) =
             <input type="checkbox" checked={spec.std1M} disabled={spec.qty !== "G"}
               onChange={(e) => edit((s) => ({ ...s, std1M: e.target.checked }))} />1 M 補正
           </label>
+          <label className="small row-wrap" title="各状態のいちばん大きい化学種の最終構造を、段の上か下の空いているほうに描きます">
+            <input type="checkbox" checked={spec.structs !== false} onChange={(e) => edit((s) => ({ ...s, structs: e.target.checked }))} />構造を表示
+          </label>
+          <label className="small row-wrap" title="炭素についた水素も描く（N–H・O–H・金属ヒドリドはいつも描きます）">
+            <input type="checkbox" checked={!!spec.showH} disabled={spec.structs === false} onChange={(e) => edit((s) => ({ ...s, showH: e.target.checked }))} />C–H も描く
+          </label>
           <button type="button" onClick={() => svgRef.current && downloadSvg(svgRef.current, fname)}>SVG</button>
           <button type="button" onClick={() => svgRef.current && downloadPng(svgRef.current, fname)}>PNG</button>
           <button type="button" onClick={exportJson} title="図の定義（どの計算をどう足すか）を保存。別のパソコンやブラウザ版で読み込めます">定義を保存</button>
@@ -164,7 +170,7 @@ export default function ComparePage({ onOpenCalc }: { onOpenCalc: (id: number) =
           <label className="small row-wrap">図のタイトル
             <input value={cur.title} onChange={(e) => edit((s) => s, e.target.value)} style={{ flex: "1 1 300px" }} />
           </label>
-          {res && <EnergyDiagram ref={svgRef} res={res} title={cur.title} />}
+          {res && <EnergyDiagram ref={svgRef} res={res} title={cur.title} structs={spec.structs !== false} showH={!!spec.showH} views={spec.states.map((x) => x.view)} />}
           {res && (
             <div className="muted small">
               単位 kcal/mol ・ 基準：{spec.states[0]?.label || "1 行目"} ・ 各状態は化学種の和
@@ -189,7 +195,29 @@ export default function ComparePage({ onOpenCalc }: { onOpenCalc: (id: number) =
                 const r = res?.states[i];
                 return (
                   <tr key={i}>
-                    <td><input aria-label={`状態 ${i + 1} のラベル`} value={s.label} onChange={(e) => setState(i, (x) => { x.label = e.target.value; })} style={{ width: "100%", minWidth: 180 }} /></td>
+                    <td>
+                      <input aria-label={`状態 ${i + 1} のラベル`} value={s.label} onChange={(e) => setState(i, (x) => { x.label = e.target.value; })} style={{ width: "100%", minWidth: 180 }} />
+                      {spec.structs !== false && s.calcs.length > 0 && (
+                        <div className="molctl">
+                          <select aria-label={`状態 ${i + 1} の図に載せる構造`} value={s.struct ?? "auto"}
+                            onChange={(e) => setState(i, (x) => { if (e.target.value === "auto") delete x.struct; else x.struct = e.target.value === "none" ? "" : e.target.value; })}>
+                            <option value="auto">構造：自動{r?.structure ? `（${r.structure.name}）` : ""}</option>
+                            {s.calcs.map((k) => <option key={k} value={k}>構造：{byKey[k]?.name || k}</option>)}
+                            <option value="none">構造：載せない</option>
+                          </select>
+                          {r?.structure && (
+                            <span className="molrot" role="group" aria-label="構造の向き">
+                              {([["rz", -30, "⟲", "左に回す"], ["rz", 30, "⟳", "右に回す"], ["ry", 30, "↔", "横に回す"], ["rx", 30, "↕", "縦に回す"]] as const).map(([ax, d, t, lab]) => (
+                                <button key={t} type="button" className="mini" title={lab} aria-label={lab}
+                                  onClick={() => setState(i, (x) => { const v = { ...(x.view || {}) }; v[ax] = (((v[ax] || 0) + d) % 360 + 360) % 360; x.view = v; })}>{t}</button>
+                              ))}
+                              <button type="button" className="mini" title="向きを元に戻す" aria-label="向きを元に戻す" disabled={!s.view}
+                                onClick={() => setState(i, (x) => { delete x.view; })}>元</button>
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </td>
                     <td>
                       <div className="chips">
                         {s.calcs.map((k, ci) => {

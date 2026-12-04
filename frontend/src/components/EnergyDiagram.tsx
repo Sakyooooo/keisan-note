@@ -1,9 +1,11 @@
 import { forwardRef } from "react";
 import { DiagramResult } from "../api";
+import { Atom, atomColor, atomRadius, isMetal, project, View } from "./molview";
 
 // 反応エネルギー図（SVG）。手で作った energy_diagram と同じ形：段ごとの横線・点線の連結・上に値・下にラベル。
 const W = 960;
-const H = 520;
+const H0 = 520;
+const H1 = 760; // 構造を載せるときの高さ
 const M = { l: 78, r: 24, t: 48, b: 96 };
 
 function niceStep(range: number) {
@@ -21,9 +23,56 @@ function splitLabel(s: string): string[] {
   return [parts[0] + " + " + parts[1], ...parts.slice(2).map((p) => "+ " + p)];
 }
 
-type Props = { res: DiagramResult; title: string };
+type Props = { res: DiagramResult; title: string; structs?: boolean; showH?: boolean; views?: (View | undefined)[] };
 
-const EnergyDiagram = forwardRef<SVGSVGElement, Props>(function EnergyDiagram({ res, title }, ref) {
+/** 球棒モデル（box の中に収める） */
+function Mol({ atoms, view, showH, x, y, w, h, uid }: { atoms: Atom[]; view?: View; showH: boolean; x: number; y: number; w: number; h: number; uid: string }) {
+  const pr = project(atoms, view, showH);
+  if (!pr.pts.length) return null;
+  const sc = Math.min(w / (pr.maxX - pr.minX || 1), h / (pr.maxY - pr.minY || 1), 40);
+  const ox = x + w / 2 - ((pr.minX + pr.maxX) / 2) * sc;
+  const oy = y + h / 2 - ((pr.minY + pr.maxY) / 2) * sc;
+  const X = (v: number) => ox + v * sc;
+  const Y = (v: number) => oy + v * sc;
+  const bw = Math.max(0.8, Math.min(3, 0.14 * sc));
+  // 奥から順に描く（結合は両端の平均の奥行き）
+  type It = { z: number; el: JSX.Element };
+  const items: It[] = [];
+  pr.bonds.forEach(([i, j], k) => {
+    const a = pr.pts[i], b = pr.pts[j];
+    const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+    items.push({ z: Math.min(a.z, b.z) - 0.01, el: (
+      <g key={"b" + k}>
+        <line x1={X(a.x)} y1={Y(a.y)} x2={X(mx)} y2={Y(my)} stroke={a.el === "H" ? "#B8B8B8" : atomColor(a.el)} strokeWidth={bw} strokeLinecap="round" />
+        <line x1={X(mx)} y1={Y(my)} x2={X(b.x)} y2={Y(b.y)} stroke={b.el === "H" ? "#B8B8B8" : atomColor(b.el)} strokeWidth={bw} strokeLinecap="round" />
+      </g>) });
+  });
+  const labelAll = sc >= 22;
+  pr.pts.forEach((p, k) => {
+    const r = Math.max(1.2, atomRadius(p.el) * sc);
+    const metal = isMetal(p.el);
+    items.push({ z: p.z, el: (
+      <g key={"a" + k}>
+        <circle cx={X(p.x)} cy={Y(p.y)} r={r} fill={atomColor(p.el)} stroke={p.el === "H" ? "#9A9A9A" : "#222"} strokeWidth={Math.max(0.4, r * 0.12)} />
+        {(metal || (labelAll && p.el !== "C" && p.el !== "H")) && (
+          <text x={X(p.x)} y={Y(p.y) + (metal ? -r - 3 : 3.5)} fontSize={metal ? 12 : 9} fontWeight="700" textAnchor="middle"
+            fill={metal ? "#0B4F8A" : "#FFFFFF"}>{p.el}</text>
+        )}
+      </g>) });
+  });
+  items.sort((a, b) => a.z - b.z);
+  const bx = X(pr.minX) - 4, by = Y(pr.minY) - (pr.pts.some((p) => isMetal(p.el)) ? 14 : 4);
+  return (
+    <g data-mol={uid}>
+      <rect x={bx} y={by} width={X(pr.maxX) + 4 - bx} height={Y(pr.maxY) + 4 - by} fill="#FFFFFF" fillOpacity="0.9" rx="6" />
+      {items.map((it) => it.el)}
+    </g>
+  );
+}
+
+const EnergyDiagram = forwardRef<SVGSVGElement, Props>(function EnergyDiagram({ res, title, structs = true, showH = false, views = [] }, ref) {
+  const withMol = structs && res.states.some((s) => s.structure && s.structure.atoms.length);
+  const H = withMol ? H1 : H0;
   const pts = res.states.map((s, i) => ({ i, v: s.rel, label: s.label, ts: s.is_ts }));
   const vals = pts.map((p) => p.v).filter((v): v is number => v !== null);
   let lo = Math.min(0, ...vals);
@@ -69,6 +118,25 @@ const EnergyDiagram = forwardRef<SVGSVGElement, Props>(function EnergyDiagram({ 
         return <line key={"c" + k} x1={cx(a.i) + bar / 2} y1={y(a.v)} x2={cx(p.i) - bar / 2} y2={y(p.v)}
           stroke="#8A8A8A" strokeWidth="1.6" strokeDasharray="5 4" />;
       })}
+      {/* 構造（段の上か下の空いているほう） */}
+      {withMol && pts.map((p) => {
+        const st = res.states[p.i].structure;
+        if (!st || !st.atoms.length || p.v === null) return null;
+        const v = p.v;
+        const nl = splitLabel(p.label).length;
+        const w = Math.min(slot * 0.96, 240);
+        const aboveTop = M.t - 6, aboveBot = y(v) - 40;
+        const belowTop = y(v) + 28 + (nl - 1) * 19 + 12, belowBot = M.t + ph + 4;
+        const up = aboveBot - aboveTop >= belowBot - belowTop;
+        const room = up ? aboveBot - aboveTop : belowBot - belowTop;
+        const h = Math.max(50, Math.min(170, room));
+        const top = up ? aboveBot - h : belowTop;
+        return (
+          <g key={"m" + p.i}>
+            <Mol atoms={st.atoms as Atom[]} view={views[p.i]} showH={showH} x={cx(p.i) - w / 2 + 4} y={top + 4} w={w - 8} h={h - 8} uid={String(p.i)} />
+          </g>
+        );
+      })}
       {/* 段 */}
       {pts.map((p) => {
         const color = p.ts ? "#C0392B" : "#222222";
@@ -106,6 +174,7 @@ export function downloadSvg(svg: SVGSVGElement, name: string) {
 
 export function downloadPng(svg: SVGSVGElement, name: string, scale = 2) {
   const s = new XMLSerializer().serializeToString(svg);
+  const H = svg.viewBox.baseVal.height || H0;
   const img = new Image();
   img.onload = () => {
     const c = document.createElement("canvas");

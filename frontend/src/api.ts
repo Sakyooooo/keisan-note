@@ -114,12 +114,17 @@ export type Todo = {
   local_root?: string;
 };
 
-export type DiagramSpec = { states: { label: string; calcs: string[] }[]; qty: "G" | "H" | "E"; std1M: boolean; notes?: string[] };
+export type StateView = { rx?: number; ry?: number; rz?: number };
+export type DiagramSpec = {
+  states: { label: string; calcs: string[]; struct?: string; view?: StateView }[];
+  qty: "G" | "H" | "E"; std1M: boolean; notes?: string[]; structs?: boolean; showH?: boolean;
+};
 export type Diagram = { id: number; title: string; spec: DiagramSpec };
 export type DiagramItem = { key: string; id?: number; name: string; value?: number | null; status?: string; n_imag?: number | null; lowest_freq?: number | null; formula?: string; missing?: boolean };
 export type DiagramResult = {
   qty: string; label: string; std1M: boolean; T: number; corr: number;
-  states: { label: string; items: DiagramItem[]; sum: number | null; rel: number | null; missing: string[]; n_species: number; is_ts: boolean }[];
+  states: { label: string; items: DiagramItem[]; sum: number | null; rel: number | null; missing: string[]; n_species: number; is_ts: boolean;
+    structure: { key: string; name: string; source: string | null; atoms: [string, number, number, number][] } | null }[];
   checks: { ok: boolean | null; label: string; detail: string }[];
 };
 export type Choice = { key: string; id: number; name: string; formula: string; charge: number; mult: number; status: string; has_g: boolean; basis: string; group: string | null };
