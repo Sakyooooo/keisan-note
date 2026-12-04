@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "typecheck": "tsc -b",
-    "build:web": "python3 scripts/pack_py.py && tsc -b && vite build --mode web"
+    "build:web": "node scripts/pack_py.mjs && tsc -b && vite build --mode web"
   },
   "dependencies": {
     "3dmol": "2.4.2",
