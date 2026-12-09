@@ -87,6 +87,10 @@ export type CalcDetail = CalcRow & {
     steps: { route: string | null; normal: boolean; error_link: number | null }[] | null;
     beta_homo_energy?: number | null;
     beta_lumo_energy?: number | null;
+    program?: "gaussian" | "orca";
+    error_module?: string | null;
+    moinp?: string | null;
+    xyzfile?: string | null;
     orb?: { n_alpha: number; n_beta: number; n_mo: number | null; open_shell: boolean; unrestricted: boolean } | null;
   };
   parents: EdgeRef[];

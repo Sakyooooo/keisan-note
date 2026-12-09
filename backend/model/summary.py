@@ -12,13 +12,15 @@ SOLVENT_JA = {
     "dmf": "DMF", "n,n-dimethylformamide": "DMF", "pyridine": "ピリジン",
 }
 JOB_JA = {"opt": "構造最適化", "ts": "遷移状態探索", "freq": "振動計算", "nmr": "NMR", "scan": "スキャン",
-          "sp": "一点計算", "td": "TD-DFT", "irc": "IRC"}
+          "sp": "一点計算", "td": "TD-DFT", "irc": "IRC", "neb": "NEB（反応経路）", "md": "分子動力学"}
 EDGE_JA = {
     "oldchk": "{p} の続き（%oldchk）",
     "geom_check": "{p} と同じ chk から（geom=check）",
     "script_generated": "{p} の log から .sh 内のスクリプトで生成",
     "title_reference": "{p} のスキャン点から（タイトルからの推定）",
     "manual": "{p} の子（手動で設定）",
+    "moinp": "{p} の続き（%moinp で .gbw を読む）",
+    "xyzfile": "{p} の構造から（xyzfile）",
 }
 
 
@@ -152,7 +154,10 @@ def cautions(c: dict, siblings: list[dict]) -> list[str]:
             and o.get("formula") == c.get("formula")]
     for o in reps[:1]:
         ob = main_basis(o.get("basis_map"), o.get("ecp_map"))
-        if ob != mb:
+        if (o.get("method") or "").endswith(" (orca)") != (c.get("method") or "").endswith(" (orca)"):
+            out.append(f"代表結果の {o['display_name']} とは計算プログラムが違います（Gaussian と ORCA）。"
+                       "同じ汎関数名でも定義や数値設定が違うので、エネルギーを直接比べないでください。")
+        elif ob != mb:
             out.append(f"代表結果の {o['display_name']} とは基底が違います（{pretty_basis(ob)} と {pretty_basis(mb)}）。"
                        "エネルギーを直接比べないでください。")
     seen = set()

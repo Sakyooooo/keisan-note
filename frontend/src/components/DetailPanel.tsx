@@ -294,11 +294,20 @@ export default function DetailPanel({ calcId, groups, onSelect, onChanged }: Pro
               {m.expected_name} は SQUID 上（未取得）
             </div>
           ))}
-          {(d.chk || d.oldchk) && (
-            <div className="muted">
-              {d.oldchk && `%oldchk=${d.oldchk}　`}
-              {d.chk && `%chk=${d.chk}`}
-            </div>
+          {d.detail?.program === "orca" ? (
+            (d.detail.moinp || d.detail.xyzfile) && (
+              <div className="muted">
+                {d.detail.moinp && `%moinp "${d.detail.moinp}"　`}
+                {d.detail.xyzfile && `* xyzfile ${d.detail.xyzfile}`}
+              </div>
+            )
+          ) : (
+            (d.chk || d.oldchk) && (
+              <div className="muted">
+                {d.oldchk && `%oldchk=${d.oldchk}　`}
+                {d.chk && `%chk=${d.chk}`}
+              </div>
+            )
           )}
         </dd>
       </dl>
@@ -312,7 +321,7 @@ export default function DetailPanel({ calcId, groups, onSelect, onChanged }: Pro
 
       {d.detail?.messages?.length > 0 && (
         <section className="pad">
-          <div className="label">log のメッセージ</div>
+          <div className="label">出力（log・out）のメッセージ</div>
           <pre className="msg">{d.detail.messages.join("\n")}</pre>
         </section>
       )}

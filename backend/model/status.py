@@ -46,6 +46,13 @@ def decide(log: dict | None, fchk: dict | None, has_com: bool, has_sh: bool) -> 
 def hint(status: str, log: dict | None, log_mtime: float | None, sh_mtime: float | None,
          elapstim_req_s: int | None, now: float | None = None) -> str | None:
     now = now or time.time()
+    if status == "error" and log and log.get("program") == "orca":
+        from ..parsers.orca import MODULE_HINTS
+        mod = log.get("error_module")
+        base = MODULE_HINTS.get((mod or "").lower(), f"{mod} で停止。.out の末尾を確認してください" if mod
+                                else "ORCA がエラーで止まりました。.out の末尾を確認してください")
+        msgs = [m for m in log.get("messages", []) if "error termination" not in m]
+        return base + ("（out：" + " / ".join(m.strip() for m in msgs[:2]) + "）" if msgs else "")
     if status == "error" and log:
         link = log.get("error_link")
         base = LINK_HINTS.get(link, f"l{link} で停止。log の末尾を確認してください")
@@ -73,5 +80,5 @@ def hint(status: str, log: dict | None, log_mtime: float | None, sh_mtime: float
     if status == "fchk_only":
         return "log はなく fchk だけがあります（エネルギーと構造は fchk から表示）"
     if status == "not_run":
-        return ".com だけがあり、.sh も log も見つかりません（未実行の可能性）"
+        return "入力（.com / .inp）だけがあり、.sh も出力も見つかりません（未実行の可能性）"
     return None

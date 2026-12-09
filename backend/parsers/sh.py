@@ -7,6 +7,7 @@ from pathlib import Path
 from .common import parse_hms, read_text
 
 _G16 = re.compile(r"""g16"?\s*<\s*"?([^\s"<>|;&]+)"?\s*>&?\s*"?([^\s"<>|;&]+)""")
+_ORCA = re.compile(r"""(?:^|[\s/"])orca"?\s+"?([^\s"<>|;&]+\.inp)"?\s*(?:&>|>&|1?>)\s*"?([^\s"<>|;&]+)"?""")
 _FORMCHK = re.compile(r"""formchk"?\s+"?([^\s";|&]+\.chk)"?(?:\s+"?([^\s";|&]+\.fchk)"?)?""", re.I)
 _PY_HEREDOC = re.compile(r"""python3?\s+-\s+"?([^\s"<>]+)"?\s*>\s*"?([^\s"<>]+)"?\s*<<\s*['"]?(\w+)['"]?""")
 _PBS = re.compile(r"^#PBS\s+-l\s+(\w+)=(\S+)")
@@ -62,6 +63,10 @@ def parse_sh_text(text: str) -> dict:
         m = _G16.search(ln)
         if m:
             res["jobs"].append({"input": m.group(1), "output": m.group(2)})
+            continue
+        m = _ORCA.search(ln)
+        if m:
+            res["jobs"].append({"input": m.group(1), "output": m.group(2), "program": "orca"})
             continue
         m = _FORMCHK.search(ln)
         if m:

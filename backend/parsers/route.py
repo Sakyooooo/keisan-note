@@ -158,6 +158,14 @@ def parse_route(route: str) -> dict:
 def pretty_method(method: str | None) -> str:
     if not method:
         return "?"
+    if method.endswith(" (orca)"):
+        base = method[: -len(" (orca)")]
+        orca = {"r2scan-3c": "r²SCAN-3c", "b97-3c": "B97-3c", "pbeh-3c": "PBEh-3c", "hf-3c": "HF-3c",
+                "wb97x-3c": "ωB97X-3c", "wb97x-d3": "ωB97X-D3", "wb97x-d4": "ωB97X-D4", "wb97x-v": "ωB97X-V",
+                "wb97m-v": "ωB97M-V", "wb97m-d3bj": "ωB97M-D3BJ", "wb97m-d4": "ωB97M-D4", "b3lyp/g": "B3LYP/G",
+                "m062x": "M06-2X", "m06l": "M06-L", "dlpno-ccsd(t)": "DLPNO-CCSD(T)", "gfn2-xtb": "GFN2-xTB",
+                "xtb": "GFN2-xTB", "xtb2": "GFN2-xTB"}
+        return (orca.get(base) or pretty_method(base)) + "（ORCA）"
     table = {
         "m06l": "M06-L", "m062x": "M06-2X", "m06": "M06", "b3lyp": "B3LYP", "wb97xd": "ωB97X-D",
         "pbe1pbe": "PBE0", "pbe0": "PBE0", "cam-b3lyp": "CAM-B3LYP", "b3pw91": "B3PW91", "tpssh": "TPSSh",

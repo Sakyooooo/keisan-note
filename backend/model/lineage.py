@@ -6,6 +6,8 @@
 | script_generated | .sh 内の python が親 .log から子 .com を生成 | 確定 |
 | title_reference | タイトルの「from scan point C-C 2.10」などとスキャン点の一致 | 推定 |
 | manual | ユーザーが付けた | 確定 |
+| moinp | ORCA：子の %moinp = 親の .gbw | 確定 |
+| xyzfile | ORCA：* xyzfile の .xyz = 親が書き出した最終構造 | 確定 |
 """
 from __future__ import annotations
 
@@ -58,11 +60,17 @@ def build_edges(calcs: list[dict]) -> list[dict]:
         old = chk_base(c.get("oldchk"))
         if old:
             cands = [x for x in by_chk.get(old, []) if x is not c]
-            add(_pick(cands, c), c, "oldchk", "certain")
+            add(_pick(cands, c), c, "moinp" if c.get("program") == "orca" else "oldchk", "certain")
         elif c.get("geom_check") and c.get("chk"):
             mine = chk_base(c["chk"])
             cands = [x for x in by_chk.get(mine, []) if x is not c and (x.get("sort_time") or 0) <= (c.get("sort_time") or 0)]
             add(_pick(cands, c), c, "geom_check", "certain")
+        xf = c.get("xyzfile")
+        if xf:  # ORCA：* xyzfile 0 1 prev.xyz → prev（.xyz は ORCA が計算名で書き出す最終構造）
+            st = chk_base(xf)
+            st = re.sub(r"(_trj)?\.xyz$", "", st or "")
+            cands = [x for x in calcs if x is not c and x["name"].lower() == st]
+            add(_pick(cands, c), c, "xyzfile", "certain")
         src = c.get("generated_from")
         if src:
             stem = src.rsplit(".", 1)[0]

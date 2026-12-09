@@ -18,6 +18,7 @@ from .parsers.com import parse_com
 from .parsers.cube import parse_cube
 from .parsers.fchk import parse_fchk
 from .parsers.log import parse_log
+from .parsers.orca import parse_orca_hess, parse_orca_inp
 from .parsers.sh import parse_sh
 from .parsers.structure import parse_structure
 
@@ -27,9 +28,10 @@ PARSERS = {
     ".log": parse_log, ".out": parse_log,
     ".fchk": parse_fchk, ".fch": parse_fchk,
     ".cub": parse_cube, ".cube": parse_cube,
+    ".inp": parse_orca_inp, ".hess": parse_orca_hess,
     ".mol": parse_structure, ".cif": parse_structure, ".xyz": parse_structure,
 }
-PARSER_VERSION = "8"
+PARSER_VERSION = "9"
 SKIP_DIRS = {".git", "__pycache__", ".ipynb_checkpoints"}
 MB = 1024 * 1024
 
