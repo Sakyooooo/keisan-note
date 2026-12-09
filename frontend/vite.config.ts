@@ -28,7 +28,7 @@ export default defineConfig(({ mode }) => {
         name: "web-csp",
         apply: "build",
         transformIndexHtml: (html) =>
-          web ? html.replace('<meta charset="utf-8" />', `<meta charset="utf-8" />\n    <meta http-equiv="Content-Security-Policy" content="${WEB_CSP}" />\n    <meta name="referrer" content="no-referrer" />`) : html,
+          web ? html.replace('<meta charset="utf-8" />', `<meta charset="utf-8" />\n    <meta http-equiv="Content-Security-Policy" content="${WEB_CSP}" />\n    <meta name="referrer" content="no-referrer" />\n    <link rel="manifest" href="manifest.webmanifest" />\n    <meta name="theme-color" content="#0B5F86" />\n    <link rel="apple-touch-icon" href="icons/apple-180.png" />`) : html,
       },
     ],
     base: web ? "./" : "/",
