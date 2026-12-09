@@ -20,7 +20,7 @@ from .summary import build_summary, main_basis
 
 CALC_EXTS = (".log", ".out", ".com", ".gjf", ".inp", ".fchk", ".fch")
 # ORCA が計算名（%base）の後ろに付けて書き出すファイル
-ORCA_AUX = (".gbw", ".hess", ".engrad", ".opt", "_trj.xyz", ".xyz", ".property.txt", "_property.txt", ".densities",
+ORCA_AUX = (".molden.input", ".molden", ".gbw", ".hess", ".engrad", ".opt", "_trj.xyz", ".xyz", ".property.txt", "_property.txt", ".densities",
             ".densitiesinfo", ".cpcm", ".cpcm_corr", ".bibtex", ".uno", ".qro", ".loc", ".nbo", ".interp",
             ".allxyz", ".scfp", ".scfr", ".scfgrad", ".mdrestart", "_scanprocess.xyz", ".relaxscanact.dat",
             ".relaxscanscf.dat", ".spectrum", ".out.engrad")

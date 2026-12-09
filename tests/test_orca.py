@@ -405,3 +405,66 @@ def test_gaussian_unchanged(tmp_path):
     p.write_text(LOG, encoding="utf-8")
     r = parse_log(p)
     assert r.get("program") is None and r["scf_method"] == "RB3LYP" and r["status"] == "normal"
+
+
+def _fake_tool(path: Path, body: str) -> str:
+    import stat
+    import sys
+    path.write_text(f"#!{sys.executable}\n" + body, encoding="utf-8")
+    path.chmod(path.stat().st_mode | stat.S_IEXEC)
+    return str(path)
+
+
+def test_convert_to_fchk(tmp_path):
+    """orca_2mkl と Multiwfn の代わりの小さなスクリプトで、変換の流れと「計算フォルダに書かない」を確かめる。"""
+    import os
+    from backend.convert import convert
+    from test_synthetic import snapshot
+    root = make(tmp_path)
+    before = snapshot(root)
+    tools = {
+        "orca_2mkl": _fake_tool(tmp_path / "orca_2mkl", "import sys\nopen(sys.argv[1] + '.molden.input', 'w').write('[Molden Format]\\n')\n"),
+        "multiwfn": _fake_tool(tmp_path / "Multiwfn", "import sys\nassert open(sys.argv[1]).read().startswith('[Molden')\n"
+                                                     "keys = sys.stdin.read().split('\\n')\nassert keys[:3] == ['100', '2', '7']\n"
+                                                     "open(keys[3], 'w').write('fch\\n')\n"),
+    }
+    out = tmp_path / "out"
+    r = convert(root, "water_orca", root / "w" / "water_orca.gbw", None, out, tools)
+    assert r["ok"], r
+    assert (out / "water_orca.fchk").read_text() == "fch\n"
+    assert snapshot(root) == before
+
+    # 変換先が計算フォルダの中なら断る
+    r = convert(root, "water_orca", root / "w" / "water_orca.gbw", None, root / "w", tools)
+    assert not r["ok"] and "書き込まない" in r["message"]
+    # Multiwfn がない
+    r = convert(root, "water_orca", root / "w" / "water_orca.gbw", None, out, {"orca_2mkl": tools["orca_2mkl"], "multiwfn": None})
+    assert not r["ok"] and "Multiwfn" in r["message"]
+    # .gbw も .molden.input もない
+    r = convert(root, "water_cation", None, None, out, tools)
+    assert not r["ok"] and "orca_2mkl water_cation -molden" in r["message"]
+    assert snapshot(root) == before
+    assert os.listdir(out) == ["water_orca.fchk"]
+
+
+def test_fchk_api(tmp_path):
+    from backend.api_core import build_routes
+    from backend.model.db import connect
+    from backend.scan import scan
+    root = make(tmp_path)
+
+    class St:
+        pass
+    st = St()
+    st.conn = connect(root, tmp_path / "idx.sqlite")
+    st.root, st.root_label = root, str(root)
+    scan(st.conn, root)
+    r = build_routes(st)
+    cid = st.conn.execute("SELECT id FROM calculations WHERE name='water_orca'").fetchone()[0]
+    info = r.dispatch("GET", f"/api/calcs/{cid}/fchk")
+    assert info["local"] is False and info["gbw"]["name"] == "water_orca.gbw"
+    assert info["commands"]["squid"] == "orca_2mkl water_orca -molden"
+    st.local = True
+    r.dispatch("PUT", "/api/settings", body={"fchk_out_dir": str(tmp_path / "o")})
+    info = r.dispatch("GET", f"/api/calcs/{cid}/fchk")
+    assert info["out_dir"] == str(tmp_path / "o") and "tools" in info

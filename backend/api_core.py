@@ -139,6 +139,9 @@ class SettingsIn(Model):
     squid_host: str | None = None
     squid_workdir: str | None = None
     local_root: str | None = None
+    orca_2mkl_path: str | None = None
+    multiwfn_path: str | None = None
+    fchk_out_dir: str | None = None
 
 
 
@@ -315,7 +318,9 @@ def build_routes(st) -> Router:
     def get_settings():
         c = conn()
         return {"squid_host": get_setting(c, "squid_host") or "", "squid_workdir": get_setting(c, "squid_workdir") or "",
-                "local_root": get_setting(c, "local_root") or ""}
+                "local_root": get_setting(c, "local_root") or "",
+                "orca_2mkl_path": get_setting(c, "orca_2mkl_path") or "", "multiwfn_path": get_setting(c, "multiwfn_path") or "",
+                "fchk_out_dir": get_setting(c, "fchk_out_dir") or ""}
 
     @r.put("/api/settings")
     def put_settings(s: SettingsIn):
@@ -326,7 +331,69 @@ def build_routes(st) -> Router:
             set_setting(c, "squid_workdir", s.squid_workdir.strip())
         if s.local_root is not None:
             set_setting(c, "local_root", s.local_root.strip())
+        for k in ("orca_2mkl_path", "multiwfn_path", "fchk_out_dir"):
+            v = getattr(s, k)
+            if v is not None:
+                set_setting(c, k, v.strip().strip('"'))
         return get_settings()
+
+    # ---- ORCA → .fchk（実行はローカル版だけ。ブラウザ版はコマンドを表示） ----
+    def _fchk_src(cid: int):
+        c = conn()
+        r = c.execute("SELECT name, detail_json FROM calculations WHERE id=?", (cid,)).fetchone()
+        if not r:
+            raise ApiError(404, "計算がありません")
+        if (json.loads(r["detail_json"] or "{}")).get("program") != "orca":
+            raise ApiError(400, "ORCA の計算ではありません")
+        fs = [dict(x) for x in c.execute("SELECT f.path, f.name, f.size FROM calc_files cf JOIN files f ON f.id=cf.file_id "
+                                         "WHERE cf.calc_id=?", (cid,))]
+        gbw = next((f for f in fs if f["name"].lower().endswith(".gbw")), None)
+        molden = next((f for f in fs if f["name"].lower().endswith((".molden.input", ".molden"))), None)
+        return r["name"], gbw, molden
+
+    def _out_dir():
+        from pathlib import Path
+        from .convert import default_out_dir
+        v = get_setting(conn(), "fchk_out_dir")
+        return Path(v) if v else default_out_dir()
+
+    def _tools():
+        from .convert import find_tools
+        c = conn()
+        return find_tools(get_setting(c, "orca_2mkl_path"), get_setting(c, "multiwfn_path"))
+
+    @r.get("/api/calcs/{cid}/fchk")
+    def fchk_info(cid: int):
+        from .convert import commands
+        name, gbw, molden = _fchk_src(cid)
+        local = bool(getattr(st, "local", False))
+        res = {"local": local, "name": name, "gbw": gbw, "molden": molden, "commands": commands(name)}
+        if local:
+            out = _out_dir()
+            res["tools"] = _tools()
+            res["out_dir"] = str(out)
+            done = out / f"{name}.fchk"
+            res["existing"] = str(done) if done.is_file() else None
+        return res
+
+    @r.post("/api/calcs/{cid}/fchk")
+    def fchk_run(cid: int):
+        from pathlib import Path
+        from .convert import convert
+        if not getattr(st, "local", False):
+            raise ApiError(400, "ブラウザ版では変換できません（ローカル版を使うか、表示のコマンドを使ってください）")
+        name, gbw, molden = _fchk_src(cid)
+        root = Path(st.root)
+        return convert(root, name, root / gbw["path"] if gbw else None, root / molden["path"] if molden else None,
+                       _out_dir(), _tools())
+
+    @r.post("/api/fchk/open")
+    def fchk_open():
+        from .convert import open_folder
+        if not getattr(st, "local", False):
+            raise ApiError(400)
+        open_folder(_out_dir())
+        return {"ok": True}
 
     @r.put("/api/notes")
     def put_note(n: NoteIn):

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, CalcDetail, Group } from "../api";
 import { bytes, charge, duration, EDGE_LABEL, gaussianDate, hartree, jobKind, minus, MULT, prettyBasis, STATUS, statusLabel } from "../format";
+import FchkPanel from "./FchkPanel";
 import OptChart from "./OptChart";
 import Viewer3D from "./Viewer3D";
 
@@ -311,6 +312,8 @@ export default function DetailPanel({ calcId, groups, onSelect, onChanged }: Pro
           )}
         </dd>
       </dl>
+
+      {d.detail?.program === "orca" && <FchkPanel calcId={d.id} />}
 
       {d.opt_steps.length > 0 && (
         <section className="pad">
