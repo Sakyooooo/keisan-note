@@ -8,6 +8,7 @@ from .common import parse_hms, read_text
 
 _G16 = re.compile(r"""g16"?\s*<\s*"?([^\s"<>|;&]+)"?\s*>&?\s*"?([^\s"<>|;&]+)""")
 _ORCA = re.compile(r"""(?:^|[\s/"])orca"?\s+"?([^\s"<>|;&]+\.inp)"?\s*(?:&>|>&|1?>)\s*"?([^\s"<>|;&]+)"?""")
+_ORCA2MKL = re.compile(r"""(?:^|[\s/"])orca_2mkl"?\s+"?([^\s"<>|;&]+?)"?\s+-molden""")
 _FORMCHK = re.compile(r"""formchk"?\s+"?([^\s";|&]+\.chk)"?(?:\s+"?([^\s";|&]+\.fchk)"?)?""", re.I)
 _PY_HEREDOC = re.compile(r"""python3?\s+-\s+"?([^\s"<>]+)"?\s*>\s*"?([^\s"<>]+)"?\s*<<\s*['"]?(\w+)['"]?""")
 _PBS = re.compile(r"^#PBS\s+-l\s+(\w+)=(\S+)")
@@ -67,6 +68,12 @@ def parse_sh_text(text: str) -> dict:
         m = _ORCA.search(ln)
         if m:
             res["jobs"].append({"input": m.group(1), "output": m.group(2), "program": "orca"})
+            continue
+        m = _ORCA2MKL.search(ln)
+        if m:  # ORCA の .gbw → .molden.input（計算ノートで .fchk にできる）
+            base = m.group(1)
+            base = base[:-4] if base.endswith(".gbw") else base
+            res["formchk"].append({"chk": base + ".gbw", "fchk": base + ".molden.input"})
             continue
         m = _FORMCHK.search(ln)
         if m:

@@ -340,7 +340,7 @@ def build_routes(st) -> Router:
     # ---- ORCA → .fchk（実行はローカル版だけ。ブラウザ版はコマンドを表示） ----
     def _fchk_src(cid: int):
         c = conn()
-        r = c.execute("SELECT name, detail_json FROM calculations WHERE id=?", (cid,)).fetchone()
+        r = c.execute("SELECT name, charge, detail_json FROM calculations WHERE id=?", (cid,)).fetchone()
         if not r:
             raise ApiError(404, "計算がありません")
         if (json.loads(r["detail_json"] or "{}")).get("program") != "orca":
@@ -349,6 +349,7 @@ def build_routes(st) -> Router:
                                          "WHERE cf.calc_id=?", (cid,))]
         gbw = next((f for f in fs if f["name"].lower().endswith(".gbw")), None)
         molden = next((f for f in fs if f["name"].lower().endswith((".molden.input", ".molden"))), None)
+        st.last_fchk_charge = r["charge"]
         return r["name"], gbw, molden
 
     def _out_dir():
@@ -370,7 +371,9 @@ def build_routes(st) -> Router:
         res = {"local": local, "name": name, "gbw": gbw, "molden": molden, "commands": commands(name)}
         if local:
             out = _out_dir()
+            from .convert import builtin_available
             res["tools"] = _tools()
+            res["builtin"] = builtin_available()
             res["out_dir"] = str(out)
             done = out / f"{name}.fchk"
             res["existing"] = str(done) if done.is_file() else None
@@ -385,7 +388,7 @@ def build_routes(st) -> Router:
         name, gbw, molden = _fchk_src(cid)
         root = Path(st.root)
         return convert(root, name, root / gbw["path"] if gbw else None, root / molden["path"] if molden else None,
-                       _out_dir(), _tools())
+                       _out_dir(), _tools(), charge=getattr(st, "last_fchk_charge", None))
 
     @r.post("/api/fchk/open")
     def fchk_open():

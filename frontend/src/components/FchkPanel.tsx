@@ -27,7 +27,8 @@ export default function FchkPanel({ calcId }: { calcId: number }) {
   const src = info.molden || info.gbw;
   const t = info.tools;
   const needMkl = !info.molden;
-  const ready = info.local && !!src && !!t?.multiwfn && (!needMkl || !!t?.orca_2mkl);
+  const canConvert = !!info.builtin || !!t?.multiwfn;
+  const ready = info.local && !!src && canConvert && (!needMkl || !!t?.orca_2mkl);
 
   const run = async () => {
     setBusy(true);
@@ -51,8 +52,8 @@ export default function FchkPanel({ calcId }: { calcId: number }) {
     <section className="pad">
       <div className="label">.fchk に変換（GaussView で開く用）</div>
       <p className="small muted">
-        orca_2mkl で {info.name}.molden.input を作り、Multiwfn で .fch にして {info.name}.fchk として保存します。
-        計算フォルダには何も書きません。
+        {info.name}.molden.input から {info.name}.fchk を作ります（計算ノートの中で変換するので Multiwfn は不要）。
+        .gbw しかないときは orca_2mkl で .molden.input を作ってから変換します。計算フォルダには何も書きません。
       </p>
       <div className="small">
         元のファイル：
@@ -71,24 +72,17 @@ export default function FchkPanel({ calcId }: { calcId: number }) {
       {info.local ? (
         <>
           <div className="small">
-            ツール：
-            <span className={t?.orca_2mkl ? "" : needMkl ? "warn-text" : "muted"}>
-              orca_2mkl {t?.orca_2mkl ? "✓" : needMkl ? "が見つかりません" : "（不要：.molden.input があります）"}
-            </span>
-
-            <span className={t?.multiwfn ? "" : "warn-text"}>Multiwfn {t?.multiwfn ? "✓" : "が見つかりません"}</span>
-            　<button type="button" className="mini" onClick={() => setShowSet(!showSet)}>ツールの場所・保存先</button>
+            {needMkl && src && (
+              <span className={t?.orca_2mkl ? "" : "warn-text"}>orca_2mkl {t?.orca_2mkl ? "✓ " : "が見つかりません "}</span>
+            )}
+            {!canConvert && <span className="warn-text">変換の部品（IOData）が入っていません。keisan-note.bat で起動し直すと入ります </span>}
+            <button type="button" className="mini" onClick={() => setShowSet(!showSet)}>ツールの場所・保存先</button>
           </div>
-          {!t?.multiwfn && (
-            <p className="small muted">
-              Multiwfn は無料です（sobereva.com/multiwfn から Windows 版の zip を入れて展開）。展開したフォルダの Multiwfn.exe
-              （あれば Multiwfn_noGUI.exe）を「ツールの場所」に指定してください。
-            </p>
-          )}
           {needMkl && src && !t?.orca_2mkl && (
             <p className="small muted">
-              orca_2mkl は ORCA に付いています。PC に ORCA を入れていなければ、SQUID で <code className="mono">{info.commands.squid}</code>{" "}
-              を実行し、できた {info.name}.molden.input をこのフォルダに取ってくれば、Multiwfn だけで変換できます。.gbw を作った ORCA と同じ版の orca_2mkl が必要です。
+              PC に ORCA がなくても大丈夫です。SQUID で <code className="mono">{info.commands.squid}</code>{" "}
+              を実行し、できた {info.name}.molden.input をこのフォルダに取ってくれば変換できます（.gbw は取ってこなくてよい）。
+              ジョブの .sh で orca の行の後に同じ行を書いておくと、毎回自動で作られます。
             </p>
           )}
           {showSet && (
@@ -97,8 +91,8 @@ export default function FchkPanel({ calcId }: { calcId: number }) {
                 orca_2mkl.exe
                 <input value={paths.orca_2mkl_path} placeholder={t?.orca_2mkl || "自動で探す"} onChange={(e) => setPaths({ ...paths, orca_2mkl_path: e.target.value })} />
               </label>
-              <label>
-                Multiwfn.exe
+              <label title="なくてよい。計算ノートの中での変換に失敗したときだけ使う">
+                Multiwfn（任意）
                 <input value={paths.multiwfn_path} placeholder={t?.multiwfn || "自動で探す"} onChange={(e) => setPaths({ ...paths, multiwfn_path: e.target.value })} />
               </label>
               <label>
@@ -126,16 +120,10 @@ export default function FchkPanel({ calcId }: { calcId: number }) {
         </>
       ) : (
         <div className="small">
-          <p className="muted">ブラウザ版では変換できません。ローカル版の計算ノートを使うか、次の手順で変換してください。</p>
-          <ol>
-            <li>
-              <code className="mono">{info.commands.squid}</code>（SQUID または ORCA を入れた PC で）
-            </li>
-            <li>
-              <code className="mono">{info.commands.multiwfn}</code> で開き、{info.commands.multiwfn_keys}
-            </li>
-            <li>{info.commands.rename}</li>
-          </ol>
+          <p className="muted">
+            ブラウザ版では変換できません。ローカル版の計算ノート（keisan-note.bat）で開くと、ボタン1つで変換できます。
+            .gbw しかないときは、SQUID で <code className="mono">{info.commands.squid}</code> を実行して {info.name}.molden.input を取ってきてください。
+          </p>
         </div>
       )}
     </section>

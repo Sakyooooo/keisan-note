@@ -28,8 +28,12 @@ def main() -> int:
         print("初回セットアップ中（1〜2分）…")
         venv.create(VENV, with_pip=True)
     if not stamp.exists() or stamp.stat().st_mtime < src_mtime:
-        subprocess.check_call([str(py), "-m", "pip", "install", "-q", "--disable-pip-version-check", "-e", str(HERE)])
-        stamp.write_text("ok")
+        r = subprocess.call([str(py), "-m", "pip", "install", "-q", "--disable-pip-version-check", "-e", str(HERE)])
+        if r == 0:
+            stamp.write_text("ok")
+        else:
+            # ネットがないときなど。前に入れた分で起動を続ける（足りない機能だけ使えない）
+            print("パッケージの更新に失敗しました（ネット接続を確認してください）。今ある分で起動します。")
     args = sys.argv[1:]
     if "--root" not in args:
         rt = HERE / "root.txt"

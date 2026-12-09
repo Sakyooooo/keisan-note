@@ -46,11 +46,12 @@ py -3 start.py --root "C:\別のフォルダ"
 - 手法名は「B3LYP（ORCA）」のように表示し、Gaussian の同名の汎関数とは別の条件として扱います
   （ORCA の B3LYP は VWN の種類が Gaussian と違うなど、同じ名前でもエネルギーを直接比べられないため）。
 - .sh の `orca x.inp > x.out` の行から、SQUID から取ってくる .out も一覧します。
-- **.fchk に変換**（ローカル版）：ORCA の計算の詳細にある「.fchk に変換」で、`orca_2mkl <名前> -molden` → Multiwfn（100 → 2 → 7）で
-  `<名前>.fchk` を作ります（GaussView で開けます）。元の .gbw / .molden.input は一時フォルダにコピーしてから変換し、
-  できた .fchk は計算フォルダの外（既定は `ドキュメント\keisan-note\fchk`）に置きます。
-  Multiwfn（無料）が必要です。PC に ORCA がなくても、SQUID で `orca_2mkl <名前> -molden` を実行して `.molden.input` を取ってくれば変換できます。
-  ブラウザ版では手順のコマンドを表示します。
+- **.fchk に変換**（ローカル版）：ORCA の計算の詳細にある「.fchk に変換」で `<名前>.fchk` を作ります（GaussView で開けます）。
+  `<名前>.molden.input` から計算ノートの中で変換するので、Multiwfn などを入れる必要はありません
+  （[IOData](https://github.com/theochem/iodata) を使用。ORCA の molden の正規化・符号の癖も直します。def2-ECP の内殻は電荷と電子数から除きます）。
+  `.molden.input` は SQUID で `orca_2mkl <名前> -molden` を実行すると作れます（ジョブの .sh で orca の行の後に書いておくと毎回できます）。
+  `.gbw` しかなく PC に ORCA があれば、orca_2mkl も計算ノートが実行します。元のファイルは一時フォルダにコピーしてから変換し、
+  できた .fchk は計算フォルダの外（既定は `ドキュメント\keisan-note\fchk`）に置きます。ブラウザ版では変換できません。
 
 ## 画面
 

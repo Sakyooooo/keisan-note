@@ -242,6 +242,7 @@ SH = """#!/bin/bash
 #PBS -l elapstim_req=02:00:00
 cd $PBS_O_WORKDIR
 $ORCA_DIR/orca water_orca.inp > water_orca.out
+$ORCA_DIR/orca_2mkl water_orca -molden
 /opt/orca/orca water_cation.inp >& water_cation.out
 """
 
@@ -394,7 +395,7 @@ def test_scan_orca_folder(tmp_path):
 
     # SQUID のスクリプトから ORCA の出力も「取ってくるファイル」として分かる
     exp = {r["expected_name"]: r["present_file_id"] is not None for r in conn.execute("SELECT * FROM expected_outputs")}
-    assert exp == {"water_orca.out": True, "water_cation.out": True}
+    assert exp == {"water_orca.out": True, "water_cation.out": True, "water_orca.molden.input": False}
 
 
 def test_gaussian_unchanged(tmp_path):
@@ -437,14 +438,63 @@ def test_convert_to_fchk(tmp_path):
     # 変換先が計算フォルダの中なら断る
     r = convert(root, "water_orca", root / "w" / "water_orca.gbw", None, root / "w", tools)
     assert not r["ok"] and "書き込まない" in r["message"]
-    # Multiwfn がない
-    r = convert(root, "water_orca", root / "w" / "water_orca.gbw", None, out, {"orca_2mkl": tools["orca_2mkl"], "multiwfn": None})
-    assert not r["ok"] and "Multiwfn" in r["message"]
+    # 中身のない molden で、Multiwfn もない → 作れない（計算フォルダには何も書かない）
+    r = convert(root, "water_orca", root / "w" / "water_orca.gbw", None, tmp_path / "out2",
+                {"orca_2mkl": tools["orca_2mkl"], "multiwfn": None})
+    assert not r["ok"] and "作れませんでした" in r["message"]
     # .gbw も .molden.input もない
     r = convert(root, "water_cation", None, None, out, tools)
     assert not r["ok"] and "orca_2mkl water_cation -molden" in r["message"]
     assert snapshot(root) == before
     assert os.listdir(out) == ["water_orca.fchk"]
+
+
+def _iodata_sample(name):
+    import pytest
+    iodata = pytest.importorskip("iodata")
+    p = Path(iodata.__file__).parent / "test" / "data" / name
+    if not p.is_file():
+        pytest.skip("IOData の見本ファイルがありません")
+    return p
+
+
+def test_builtin_molden_to_fchk(tmp_path):
+    """Multiwfn なしで、ORCA の molden（IOData 付属の見本）から .fchk を作る。"""
+    import shutil
+    from backend.convert import convert
+    src = _iodata_sample("h2o.molden.input")  # orca_2mkl が作ったもの
+    root = tmp_path / "calc"
+    root.mkdir()
+    shutil.copy(src, root / "h2o.molden.input")
+    r = convert(root, "h2o", None, root / "h2o.molden.input", tmp_path / "out", {"orca_2mkl": None, "multiwfn": None},
+                charge=0)
+    assert r["ok"], r
+    text = (tmp_path / "out" / "h2o.fchk").read_text()
+    assert "Alpha MO coefficients" in text and "Shell types" in text
+    ne = [ln for ln in text.splitlines() if ln.startswith("Number of electrons")][0]
+    assert ne.split()[-1] == "10"
+
+
+def test_ecp_core_charges(tmp_path):
+    """molden には ECP の情報がないので、電荷と電子数から def2-ECP の内殻を除いた核電荷にする。"""
+    import warnings
+    from iodata import dump_one, load_one
+    from backend.convert import molden_to_fchk
+    src = _iodata_sample("orca_cuh_cc_pvqz_pure.molden")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        d = load_one(str(src))
+    d.atnums = d.atnums.copy()
+    d.atnums[0] = 74  # Cu を W に見立てる（電子は 30 のまま → 内殻 60 を除いた計算に相当）
+    d.atcorenums = d.atcorenums.copy()
+    d.atcorenums[0] = 74
+    m = tmp_path / "w.molden"
+    dump_one(d, str(m), fmt="molden")
+    note = molden_to_fchk(m, tmp_path / "w.fchk", charge=74 + 1 - 30 - 60)
+    assert "W" in note
+    text = (tmp_path / "w.fchk").read_text().splitlines()
+    i = next(k for k, ln in enumerate(text) if ln.startswith("Nuclear charges"))
+    assert [float(x) for x in text[i + 1].split()] == [14.0, 1.0]
 
 
 def test_fchk_api(tmp_path):

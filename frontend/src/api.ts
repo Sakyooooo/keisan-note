@@ -155,7 +155,7 @@ type SrcFile = { path: string; name: string; size: number } | null;
 export type FchkInfo = {
   local: boolean; name: string; gbw: SrcFile; molden: SrcFile;
   commands: { squid: string; multiwfn: string; multiwfn_keys: string; rename: string };
-  tools?: { orca_2mkl: string | null; multiwfn: string | null }; out_dir?: string; existing?: string | null;
+  tools?: { orca_2mkl: string | null; multiwfn: string | null }; builtin?: boolean; out_dir?: string; existing?: string | null;
 };
 export type FchkResult = { ok: boolean; path?: string; message: string; log?: string };
 
