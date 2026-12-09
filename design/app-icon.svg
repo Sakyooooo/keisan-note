@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- アプリのアイコン（エネルギー図：原系 → 遷移状態 → 中間体 → 生成系）。frontend/scripts/make-icons.mjs で PNG にする -->
+  <rect x="16" y="16" width="480" height="480" rx="104" fill="#ffffff" stroke="#d6dbe1" stroke-width="8" />
+  <g transform="translate(64 64) scale(12)">
+    <path d="M3 4V28H30" fill="none" stroke="#333333" stroke-width="0.9" stroke-linecap="round" stroke-linejoin="round" />
+    <path d="M5.5 20H8.5C11 20 11.5 8 13.5 8S16 14 18 14H19.5C21 14 21.5 11 22.5 11S24 23 26 23H29.5" fill="none" stroke="#0B5F86" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round" />
+  </g>
+</svg>
