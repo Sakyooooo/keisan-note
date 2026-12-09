@@ -4,7 +4,7 @@
 
 Vercel 版：**https://keisan-note.vercel.app/** （同じもの。main への push で自動更新）
 
-Gaussian 16 の計算フォルダ（.com / .log / .sh / .fchk / .cub など）を**読み取り専用で**読み込んで、
+Gaussian 16 と ORCA（5.x / 6.x）の計算フォルダ（Gaussian の .com / .log / .sh / .fchk / .cub、ORCA の .inp / .out / .hess など）を**読み取り専用で**読み込んで、
 系譜・自動要約・3D構造・最適化の収束・「SQUIDから取ってくるファイル」を一覧するローカル Web アプリです。
 
 - 読み込むフォルダには**何も書き込みません**（テストで確認しています）。
@@ -34,6 +34,18 @@ py -3 start.py --root "C:\別のフォルダ"
 ```
 
 オプション：`--port 8765`、`--no-browser`、`--scan-only`（索引だけ作って終了）。
+
+## ORCA
+
+- `.inp` を入力、`.out`（`.log` でも可。中身で ORCA か Gaussian かを判定）を出力として、Gaussian と同じ一覧・要約・系譜・比較に載せます。
+  同じ名前の `.gbw` / `.hess` / `.xyz` / `_trj.xyz` などはその計算のファイルとしてまとめます。
+- 読む値：入力のエコー（! 行・%ブロック）、FINAL SINGLE POINT ENERGY、最適化の収束、最終構造、軌道エネルギー、
+  振動・IR、熱化学（G・H・ZPE）、〈S²〉、NMR、緩和スキャン、終了状態（ORCA TERMINATED NORMALLY / error termination）。
+  `.out` に振動がなければ `.hess` から読みます。
+- 系譜：`%moinp "x.gbw"` と `* xyzfile … x.xyz` を親子としてつなぎます。
+- 手法名は「B3LYP（ORCA）」のように表示し、Gaussian の同名の汎関数とは別の条件として扱います
+  （ORCA の B3LYP は VWN の種類が Gaussian と違うなど、同じ名前でもエネルギーを直接比べられないため）。
+- .sh の `orca x.inp > x.out` の行から、SQUID から取ってくる .out も一覧します。
 
 ## 画面
 
