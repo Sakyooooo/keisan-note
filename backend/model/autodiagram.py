@@ -99,6 +99,53 @@ class Slot:
         return sorted(self.calcs, key=_rank)[0] if self.calcs else None
 
 
+
+def _atoms(r):
+    try:
+        a = json.loads(r["structure_json"] or "[]")
+    except (ValueError, TypeError, IndexError, KeyError):
+        return None
+    a = [x for x in a if x.get("el") not in ("Bq", "X")]
+    return a or None
+
+
+def _struct_dist(a, b) -> float | None:
+    """2つの構造の違い（原子間距離行列の差の二乗平均平方根、Å）。原子の並びがそろわなければ None。"""
+    if a is None or b is None or len(a) != len(b) or any(x["el"] != y["el"] for x, y in zip(a, b)):
+        return None
+    heavy = [i for i, x in enumerate(a) if x["el"] != "H"] or list(range(len(a)))
+    pa = [(a[i]["x"], a[i]["y"], a[i]["z"]) for i in heavy]
+    pb = [(b[i]["x"], b[i]["y"], b[i]["z"]) for i in heavy]
+    tot, n = 0.0, 0
+    for i in range(len(pa)):
+        for j in range(i + 1, len(pa)):
+            da = sum((pa[i][k] - pa[j][k]) ** 2 for k in range(3)) ** 0.5
+            db = sum((pb[i][k] - pb[j][k]) ** 2 for k in range(3)) ** 0.5
+            if min(da, db) < 6.0:  # 近いところの変化だけを見る（遠くの配座の揺れに引っぱられない）
+                tot += (da - db) ** 2
+                n += 1
+    return (tot / n) ** 0.5 if n else None
+
+
+def _chain_order(start, rest):
+    """start から、構造がいちばん近いものを順にたどって並べる（前駆錯体→TS→生成物→次のTS→…）。
+    構造が比べられないものは、元の順のまま最後に付ける。"""
+    atoms = {id(r): _atoms(r) for r in [start] + rest}
+    order, left = [start], list(rest)
+    while left:
+        cur = atoms[id(order[-1])]
+        best = None
+        for r in left:
+            d = _struct_dist(cur, atoms[id(r)])
+            if d is not None and (best is None or d < best[0]):
+                best = (d, r)
+        if best is None:
+            break
+        order.append(best[1])
+        left.remove(best[1])
+    return order + left, not left
+
+
 def _total(slots) -> tuple:
     c: Counter = Counter()
     q = 0
@@ -220,9 +267,23 @@ def _describe(conn, tot, states, cls_rows, all_rows) -> dict | None:
         order_note = "前駆錯体と生成物の区別は名前から推定できませんでした。図の行を上下で並べ替えてください。"
     missing: list[str] = []
 
+    # 名前の順（前駆錯体→TS→生成物）を出発点に、構造の近さで並べ直す。
+    # 例：前駆錯体→[2+2] の TS→4員環→挿入の TS→6員環。名前だけでは 4員環と6員環の前後が決まらない。
+    kinds = {id(r): "pre" for r in before}
+    kinds.update({id(r): "ts" for r in ts})
+    kinds.update({id(r): "post" for r in after})
+    named = before + ts + after
+    ordered = named
+    if len(named) >= 3:
+        start = before[0] if before else named[0]
+        chained, all_ok = _chain_order(start, [r for r in named if r is not start])
+        if all_ok:
+            ordered = chained
+            if before or ts:
+                order_note = None
     for st in with_big:
         others = [s for s in st if s is not big]
-        seq = [(r, "pre") for r in before] + [(r, "ts") for r in ts] + [(r, "post") for r in after]
+        seq = [(r, kinds[id(r)]) for r in ordered]
         if not seq:
             seq = [(big.best(), "none")]
         for r, kind in seq:
@@ -296,6 +357,11 @@ def _describe(conn, tot, states, cls_rows, all_rows) -> dict | None:
             add_missing(f"TS（{big.formula}、虚振動 1 本）の計算がまだない{hint}")
         if not stable:
             add_missing(f"前駆錯体・生成物（{big.formula} の安定構造、freq つき）の計算がまだない")
+    if ts:
+        # 安定構造が2つ続くところは、そのあいだの TS がまだない
+        for a, b in zip(ordered, ordered[1:]):
+            if kinds[id(a)] != "ts" and kinds[id(b)] != "ts" and not (a in before and b in before):
+                add_missing(f"TS（{name_of(a)} → {name_of(b)}、虚振動 1 本）の計算がまだない")
     if ts and not before:
         add_missing(f"前駆錯体（{big.formula} の安定構造、TS の手前）が見つからない")
     if ts and not after and before:
