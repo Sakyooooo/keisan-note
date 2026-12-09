@@ -45,6 +45,9 @@ class _Step(dict):
 
 
 def parse_log(path: str | Path) -> dict:
+    from .orca import is_orca_output, parse_orca_out
+    if is_orca_output(path):  # .out / .log が ORCA の出力なら ORCA のパーサーへ
+        return parse_orca_out(path)
     steps: list[dict] = []
     step = None
 

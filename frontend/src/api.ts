@@ -87,6 +87,10 @@ export type CalcDetail = CalcRow & {
     steps: { route: string | null; normal: boolean; error_link: number | null }[] | null;
     beta_homo_energy?: number | null;
     beta_lumo_energy?: number | null;
+    program?: "gaussian" | "orca";
+    error_module?: string | null;
+    moinp?: string | null;
+    xyzfile?: string | null;
     orb?: { n_alpha: number; n_beta: number; n_mo: number | null; open_shell: boolean; unrestricted: boolean } | null;
   };
   parents: EdgeRef[];
@@ -146,6 +150,15 @@ export type SpinPair = {
   high: { id: number; name: string; mult: number; status: string; s2: number | null; s2_after: number | null };
 };
 
+export type Settings = { squid_host: string; squid_workdir: string; local_root: string; orca_2mkl_path: string; multiwfn_path: string; fchk_out_dir: string };
+type SrcFile = { path: string; name: string; size: number } | null;
+export type FchkInfo = {
+  local: boolean; name: string; gbw: SrcFile; molden: SrcFile;
+  commands: { squid: string; multiwfn: string; multiwfn_keys: string; rename: string };
+  tools?: { orca_2mkl: string | null; multiwfn: string | null }; builtin?: boolean; out_dir?: string; existing?: string | null;
+};
+export type FchkResult = { ok: boolean; path?: string; message: string; log?: string };
+
 import { IS_WEB, apiCall, readFileText, rescan as webRescan } from "./web/host";
 
 async function req<T>(method: string, url: string, body?: unknown): Promise<T> {
@@ -188,8 +201,11 @@ export const api = {
   group: (id: number) => get<GroupDetail>(`/api/groups/${id}`),
   calc: (id: number) => get<CalcDetail>(`/api/calcs/${id}`),
   todo: () => get<Todo>("/api/todo"),
-  settings: () => get<{ squid_host: string; squid_workdir: string; local_root: string }>("/api/settings"),
-  saveSettings: (s: { squid_host?: string; squid_workdir?: string; local_root?: string }) => put("/api/settings", s),
+  settings: () => get<Settings>("/api/settings"),
+  saveSettings: (s: Partial<Settings>) => put("/api/settings", s),
+  fchkInfo: (id: number) => get<FchkInfo>(`/api/calcs/${id}/fchk`),
+  fchkRun: (id: number) => post<FchkResult>(`/api/calcs/${id}/fchk`, {}),
+  fchkOpen: () => post("/api/fchk/open", {}),
   saveNote: (target: string, target_id: string, text: string) => put("/api/notes", { target, target_id, text }),
   notes: (target: string) => get<{ target_id: string; text: string }[]>(`/api/notes?target=${target}`),
   confirmGroup: (group_id: number, name: string) => post<{ ok: boolean; group_id: number }>("/api/groups/confirm", { group_id, name }),

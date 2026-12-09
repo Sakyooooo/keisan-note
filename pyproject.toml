@@ -5,11 +5,12 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "keisan-note"
 version = "0.1.0"
-description = "計算ノート：Gaussian 16 の計算結果を読み取り専用で整理・表示するローカル Web アプリ"
+description = "計算ノート：Gaussian 16・ORCA の計算結果を読み取り専用で整理・表示するローカル Web アプリ"
 requires-python = ">=3.11"
 dependencies = [
   "fastapi>=0.110",
   "uvicorn>=0.27",
+  "qc-iodata>=1.0.1",  # ORCA の molden → .fchk の変換（numpy・scipy も入る）
 ]
 
 [project.optional-dependencies]

@@ -102,7 +102,7 @@ export default function LineagePanel({ data, selected, onSelect, onChanged }: Pr
             共通条件：{[common.method, common.ecp, common.solvent, common.dispersion].filter(Boolean).join(" ・ ")}
           </span>
         )}
-        <span>└ は %oldchk / geom=check / .sh 内の生成スクリプトによる親子関係。点線の └ はタイトルからの推定（詳細で確定できます）。★ は代表結果</span>
+        <span>└ は %oldchk / geom=check / .sh 内の生成スクリプト（ORCA は %moinp / xyzfile）による親子関係。点線の └ はタイトルからの推定（詳細で確定できます）。★ は代表結果</span>
         {data.external_parents.length > 0 && (
           <span>
             ほかのグループの親：

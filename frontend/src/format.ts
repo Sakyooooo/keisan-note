@@ -81,6 +81,8 @@ export const EDGE_LABEL: Record<string, string> = {
   script_generated: ".sh のスクリプトで生成",
   title_reference: "タイトルから推定",
   manual: "手動",
+  moinp: "%moinp（.gbw）",
+  xyzfile: "xyzfile（.xyz）",
 };
 
 export function prettyBasis(b: string | null | undefined) {

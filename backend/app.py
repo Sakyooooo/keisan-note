@@ -27,6 +27,7 @@ class State:
         self.scanning = False
         self.progress = None
         self.last_error = None
+        self.local = True  # ローカル版：外部ツール（orca_2mkl・Multiwfn）を動かせる
 
     def rescan(self):
         with self.lock:

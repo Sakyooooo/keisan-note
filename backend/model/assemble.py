@@ -18,7 +18,13 @@ from .lineage import build_edges, chk_base
 from .status import decide, hint
 from .summary import build_summary, main_basis
 
-CALC_EXTS = (".log", ".out", ".com", ".gjf", ".fchk", ".fch")
+CALC_EXTS = (".log", ".out", ".com", ".gjf", ".inp", ".fchk", ".fch")
+# ORCA が計算名（%base）の後ろに付けて書き出すファイル
+ORCA_AUX = (".molden.input", ".molden", ".gbw", ".hess", ".engrad", ".opt", "_trj.xyz", ".xyz", ".property.txt", "_property.txt", ".densities",
+            ".densitiesinfo", ".cpcm", ".cpcm_corr", ".bibtex", ".uno", ".qro", ".loc", ".nbo", ".interp",
+            ".allxyz", ".scfp", ".scfr", ".scfgrad", ".mdrestart", "_scanprocess.xyz", ".relaxscanact.dat",
+            ".relaxscanscf.dat", ".spectrum", ".out.engrad")
+LINK_KINDS = ("oldchk", "geom_check", "manual", "moinp", "xyzfile")
 CUBE_RE = re.compile(r"_mo\d+.*$", re.I)
 
 
@@ -67,7 +73,7 @@ class Assembler:
     def run(self) -> None:
         files = self.files
         logs = [f for f in files if f["ext"] in (".log", ".out")]
-        coms = [f for f in files if f["ext"] in (".com", ".gjf")]
+        coms = [f for f in files if f["ext"] in (".com", ".gjf", ".inp")]
         shs = [f for f in files if f["ext"] == ".sh"]
         fchks = [f for f in files if f["ext"] in (".fchk", ".fch")]
         chks = [f for f in files if f["ext"] == ".chk"]
@@ -96,6 +102,8 @@ class Assembler:
                     c["stub_from_sh"] = True
                 c["shs"].append(f)
                 self.attach(c, f, "script")
+                if job.get("program"):
+                    c["stub_program"] = job["program"]
                 if job["input"] in gen_map:
                     c["generated_from"] = gen_map[job["input"]]
                     c["script_dir"] = f["dir"]
@@ -138,8 +146,35 @@ class Assembler:
                     if x["is_copy"] and x["com"] is not None and chk_base(((x["com"].get("parsed") or {}).get("chk"))) == want:
                         c["borrowed_com"] = x["com"]
                         break
+        self._attach_orca_aux()
         for c in self.calcs:
             self.merge(c)
+
+    def _attach_orca_aux(self) -> None:
+        """ORCA の計算に、同じフォルダの「計算名 + .gbw / .hess / .xyz / _trj.xyz …」を付ける。"""
+        orca = {}
+        for c in self.calcs:
+            if _program(c) != "orca":
+                continue
+            base = ((c["com"] or {}).get("parsed") or {}).get("base") or c["name"]
+            orca[(c["dir"], base)] = c
+            c["hess"] = None
+        if not orca:
+            return
+        names = {(c["dir"], c["name"]) for c in self.calcs}
+        used = {f["id"] for c in self.calcs for f, _ in c["files"]}
+        for f in self.files:
+            if f["id"] in used:
+                continue
+            for suf in sorted(ORCA_AUX, key=len, reverse=True):
+                if f["name"].lower().endswith(suf):
+                    stem = f["name"][: len(f["name"]) - len(suf)]
+                    c = orca.get((f["dir"], stem))
+                    if c is not None and not (suf == ".xyz" and (f["dir"], f["stem"]) in names and c["name"] != stem):
+                        self.attach(c, f, "orca")
+                        if suf == ".hess":
+                            c["hess"] = f
+                    break
 
     # --- 1つの計算の値をまとめる ---
     def merge(self, c: dict) -> None:
@@ -156,6 +191,10 @@ class Assembler:
         log = (c["log"] or {}).get("parsed") or {}
         fk = (c["fchk"] or {}).get("parsed") or {}
         c["_com"], c["_log"], c["_fchk"] = com, log, fk
+        c["program"] = _program(c)
+        if c["program"] == "orca" and not com.get("route") and log.get("input"):
+            com = log["input"]  # .inp がなくても、.out の先頭に入力のエコーがある
+            c["input_note"] = "入力は .out の先頭（INPUT FILE）から読み取り"
         rinfo = {}
         if com.get("route"):
             rinfo = com
@@ -209,6 +248,10 @@ class Assembler:
         if not c["chk"] and c.get("stub_from_sh"):
             c["chk"] = c["name"] + ".chk"
         c["oldchk"] = com.get("oldchk") or link0.get("oldchk")
+        c["xyzfile"] = com.get("xyzfile")
+        if c["program"] == "orca":
+            # ORCA の「chk」は計算名（%base）.gbw。%moinp で読む .gbw を親として扱う
+            c["chk"] = (com.get("base") or c["name"]) + ".gbw"
         c["n_bq"] = com.get("n_bq") or len([a for a in (log.get("geometry") or []) if a["el"] == "Bq"])
 
         has_sh = bool(c["shs"])
@@ -241,12 +284,14 @@ class Assembler:
         c["finished_at"] = log.get("finished_at")
         c["n_atoms"] = log.get("n_atoms") or fk.get("n_atoms") or com.get("n_atoms")
         c["formula"] = log.get("formula") or fk.get("formula") or com.get("formula")
-        if log.get("geometry"):
+        if log.get("geometry") and c["program"] == "orca":
+            c["structure"], c["structure_source"] = log["geometry"], "ORCA 出力の最終構造"
+        elif log.get("geometry"):
             c["structure"], c["structure_source"] = log["geometry"], f"log の最終構造（{'Standard' if log.get('geometry_kind') == 'standard' else 'Input'} orientation）"
         elif fk.get("atoms"):
             c["structure"], c["structure_source"] = fk["atoms"], "fchk の構造"
         elif com.get("atoms"):
-            c["structure"], c["structure_source"] = com["atoms"], ".com の初期構造"
+            c["structure"], c["structure_source"] = com["atoms"], (".inp の初期構造" if c["program"] == "orca" else ".com の初期構造")
         else:
             c["structure"], c["structure_source"] = None, None
         c["opt_steps"] = log.get("opt_steps") or []
@@ -254,8 +299,15 @@ class Assembler:
         c["scan_label"] = log.get("scan_label") or ((com.get("scan_defs") or [{}])[0].get("label") if com.get("scan_defs") else None)
         c["frequencies"] = log.get("frequencies") or []
         c["ir_intensities"] = log.get("ir_intensities") or []
+        hs = (c.get("hess") or {}).get("parsed") or {}
+        if not c["frequencies"] and hs.get("frequencies"):  # .out に振動がなければ .hess から
+            c["frequencies"] = hs["frequencies"]
+            c["n_imag"] = hs.get("n_imag")
+            c["lowest_freq"] = min(hs["frequencies"])
+            if "freq" not in c["job_types"]:
+                c["job_types"].append("freq")
         c["nmr"] = log.get("nmr") or []
-        times = [f["mtime"] for f, _ in c["files"] if f["ext"] in (".log", ".out", ".fchk", ".com")]
+        times = [f["mtime"] for f, _ in c["files"] if f["ext"] in (".log", ".out", ".fchk", ".com", ".inp")]
         c["sort_time"] = max(times) if times else max((f["mtime"] for f, _ in c["files"]), default=0)
         c["display_name"] = c["name"]
 
@@ -300,7 +352,7 @@ def build(conn: sqlite3.Connection, root: str | Path) -> None:
             if c["structure"] is None or (c["structure_source"] == ".com の初期構造" and c["geom_check"]):
                 for e in parents_of.get(c["key"], []):
                     p = by_key[e["parent"]]
-                    if p.get("structure") and e["kind"] in ("oldchk", "geom_check", "manual"):
+                    if p.get("structure") and e["kind"] in LINK_KINDS:
                         c["structure"] = p["structure"]
                         c["structure_source"] = f"親（{p['display_name']}）の構造を表示中"
                         changed = True
@@ -308,7 +360,7 @@ def build(conn: sqlite3.Connection, root: str | Path) -> None:
             if not c.get("formula"):
                 for e in parents_of.get(c["key"], []):
                     p = by_key[e["parent"]]
-                    if p.get("formula") and e["kind"] in ("oldchk", "geom_check"):
+                    if p.get("formula") and e["kind"] in LINK_KINDS:
                         c["formula"] = p["formula"]
                         c["n_atoms"] = c["n_atoms"] or p.get("n_atoms")
                         changed = True
@@ -343,7 +395,7 @@ def build(conn: sqlite3.Connection, root: str | Path) -> None:
     from .groups import UF
     uf = UF([c["key"] for c in calcs])
     for e in edges:
-        if e["kind"] in ("oldchk", "geom_check", "manual"):
+        if e["kind"] in LINK_KINDS:
             uf.union(e["parent"], e["child"])
     for g in final.values():
         bucket: dict[tuple, list] = {}
@@ -390,6 +442,8 @@ def build(conn: sqlite3.Connection, root: str | Path) -> None:
             "run_date": (c["_log"] or {}).get("run_date"), "beta_homo_energy": (c["_log"] or {}).get("beta_homo_energy"),
             "beta_lumo_energy": (c["_log"] or {}).get("beta_lumo_energy"), "tail": (c["_log"] or {}).get("truncated_tail"),
             "orb": _orb_info(c),
+            "program": c["program"], "error_module": (c["_log"] or {}).get("error_module"),
+            "moinp": c["oldchk"] if c["program"] == "orca" else None, "xyzfile": c.get("xyzfile"),
         }
         cur = conn.execute(
             """INSERT INTO calculations(key, name, display_name, dir, group_id, chk, oldchk, route, job_types, method,
@@ -492,3 +546,12 @@ def _orb_info(c: dict) -> dict | None:
     unrestricted = bool(lg.get("beta_occ_n")) or method.startswith("u") or (na != nb and not method.startswith("ro"))
     return {"n_alpha": na, "n_beta": nb, "n_mo": nmo, "open_shell": na != nb or (mult or 1) > 1,
             "unrestricted": unrestricted}
+
+
+def _program(c: dict) -> str:
+    if c.get("stub_program") == "orca":
+        return "orca"
+    for f in (c.get("com"), c.get("log")):
+        if f and (f.get("parsed") or {}).get("program") == "orca":
+            return "orca"
+    return "gaussian"

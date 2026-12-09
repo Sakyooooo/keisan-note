@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, CalcDetail, Group } from "../api";
 import { bytes, charge, duration, EDGE_LABEL, gaussianDate, hartree, jobKind, minus, MULT, prettyBasis, STATUS, statusLabel } from "../format";
+import FchkPanel from "./FchkPanel";
 import OptChart from "./OptChart";
 import Viewer3D from "./Viewer3D";
 
@@ -294,14 +295,25 @@ export default function DetailPanel({ calcId, groups, onSelect, onChanged }: Pro
               {m.expected_name} は SQUID 上（未取得）
             </div>
           ))}
-          {(d.chk || d.oldchk) && (
-            <div className="muted">
-              {d.oldchk && `%oldchk=${d.oldchk}　`}
-              {d.chk && `%chk=${d.chk}`}
-            </div>
+          {d.detail?.program === "orca" ? (
+            (d.detail.moinp || d.detail.xyzfile) && (
+              <div className="muted">
+                {d.detail.moinp && `%moinp "${d.detail.moinp}"　`}
+                {d.detail.xyzfile && `* xyzfile ${d.detail.xyzfile}`}
+              </div>
+            )
+          ) : (
+            (d.chk || d.oldchk) && (
+              <div className="muted">
+                {d.oldchk && `%oldchk=${d.oldchk}　`}
+                {d.chk && `%chk=${d.chk}`}
+              </div>
+            )
           )}
         </dd>
       </dl>
+
+      {d.detail?.program === "orca" && <FchkPanel calcId={d.id} />}
 
       {d.opt_steps.length > 0 && (
         <section className="pad">
@@ -312,7 +324,7 @@ export default function DetailPanel({ calcId, groups, onSelect, onChanged }: Pro
 
       {d.detail?.messages?.length > 0 && (
         <section className="pad">
-          <div className="label">log のメッセージ</div>
+          <div className="label">出力（log・out）のメッセージ</div>
           <pre className="msg">{d.detail.messages.join("\n")}</pre>
         </section>
       )}

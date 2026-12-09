@@ -180,3 +180,7 @@ td.num, th.num { text-align: right; }
 .viewer-full .viewer { flex: 1; height: auto; }
 .viewer-bar button.somo:not(.on) { border-color: #B197FC; color: #5F3DC4; }
 .viewer-bar button.beta:not(.on) { border-style: dashed; }
+
+.fchk-set { display: grid; gap: 6px; margin: 6px 0; }
+.fchk-set label { display: grid; grid-template-columns: 110px 1fr; align-items: center; gap: 6px; }
+.fchk-set input { font-family: var(--mono, monospace); font-size: 12px; }

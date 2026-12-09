@@ -49,7 +49,7 @@ export default function WebBoot() {
     <div className="boot">
       <div className="card boot-card">
         <h1>計算ノート</h1>
-        <p>Gaussian 16 の計算フォルダ（.com / .log / .sh / .fchk / .cub など）を読み込んで、系譜・自動要約・3D 構造・エネルギー図・SQUID から取ってくるファイルを一覧します。</p>
+        <p>Gaussian 16・ORCA の計算フォルダ（.com / .log / .sh / .fchk / .cub、ORCA の .inp / .out / .hess など）を読み込んで、系譜・自動要約・3D 構造・エネルギー図・SQUID から取ってくるファイルを一覧します。</p>
         <ul className="boot-points">
           <li>ファイルは<strong>このブラウザの中で読むだけ</strong>で、どこにも送信しません。</li>
           <li>フォルダには何も書き込みません（読み取り専用で開きます）。</li>

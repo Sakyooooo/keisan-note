@@ -110,7 +110,7 @@ export default function App() {
         <div className="root mono" title="読み取り専用で開いています">{status?.root || "…"}</div>
         {status && (
           <div className="muted small">
-            {status.n_files}ファイル ・ {bytes(status.total_size)} ・ log {status.exts[".log"] || 0}件
+            {status.n_files}ファイル ・ {bytes(status.total_size)} ・ log {status.exts[".log"] || 0}件{status.exts[".inp"] ? ` ・ ORCA 入力 ${status.exts[".inp"]}件` : ""}
             {status.last_scan && ` ・ 最終スキャン ${dateFromEpoch(status.last_scan.finished_at)}（${status.last_scan.elapsed_s} 秒）`}
           </div>
         )}

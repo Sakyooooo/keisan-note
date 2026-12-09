@@ -49,7 +49,7 @@ def auto_groups(calcs: list[dict], edges: list[dict]) -> list[dict]:
     by_key = {c["key"]: c for c in calcs}
     reason: dict[str, set] = {}
     for e in edges:
-        if e["kind"] in ("oldchk", "geom_check", "script_generated", "manual") and e.get("decision") != "rejected":
+        if e["kind"] in ("oldchk", "geom_check", "script_generated", "manual", "moinp", "xyzfile") and e.get("decision") != "rejected":
             uf.union(e["parent"], e["child"])
     fam: dict[str, list[str]] = {}
     for c in calcs:
