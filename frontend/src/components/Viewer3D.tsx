@@ -44,12 +44,33 @@ function orbitalOptions(f: Fchk) {
   return groups;
 }
 
+/** 3D 表示の上に出す、進み具合のリング（p が null のときは回るだけ） */
+function ProgressRing({ text, p }: { text: string; p: number | null }) {
+  const R = 26;
+  const L = 2 * Math.PI * R;
+  const pct = p === null ? null : Math.max(0, Math.min(1, p));
+  return (
+    <div className="viewer-busy" role="status" aria-live="polite">
+      <svg width="68" height="68" viewBox="0 0 68 68" className={pct === null ? "spin" : ""} role="progressbar"
+        aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct === null ? undefined : Math.round(pct * 100)} aria-label={text}>
+        <circle cx="34" cy="34" r={R} fill="none" stroke="rgba(11,95,134,0.15)" strokeWidth="6" />
+        <circle cx="34" cy="34" r={R} fill="none" stroke="#0B5F86" strokeWidth="6" strokeLinecap="round"
+          strokeDasharray={`${pct === null ? L * 0.25 : L * pct} ${L}`} transform="rotate(-90 34 34)" style={{ transition: "stroke-dasharray 0.2s linear" }} />
+        {pct !== null && <text x="34" y="38.5" textAnchor="middle" fontSize="13" fontWeight="600" fill="#0B5F86">{Math.floor(pct * 100)}%</text>}
+      </svg>
+      <div className="viewer-busy-text">{text}…</div>
+    </div>
+  );
+}
+
 export default function Viewer3D({ atoms, cubes, source, fchk, title }: { atoms: Atom[] | null; cubes: Cube[]; source: string | null; fchk?: FchkRef | null; title?: string }) {
   const box = useRef<HTMLDivElement>(null);
   const viewer = useRef<any>(null);
   const [mode, setMode] = useState<string>("structure");
   const [labels, setLabels] = useState(false);
-  const [busy, setBusy] = useState<string | null>(null);
+  // 読み込み・計算中の表示（p は 0〜1、null は「進み具合がわからない」＝回るだけ）
+  const [busy, setBusy] = useState<{ text: string; p: number | null } | null>(null);
+  const [viewErr, setViewErr] = useState<string | null>(null);
   const [full, setFull] = useState(false);
   const [glError] = useState(() => webglProblem());
   const cubeCache = useRef<Record<string, string>>({});
@@ -105,19 +126,22 @@ export default function Viewer3D({ atoms, cubes, source, fchk, title }: { atoms:
         let data = cubeCache.current[mode];
         if (!data && mode.startsWith("calc:") && fchk) {
           const [, spin, ks] = mode.split(":");
-          setBusy("fchk を読んでいます…");
+          setBusy({ text: "fchk を読んでいます", p: null });
           data = await orbitalCube(fchk.file_id, fchk.size, spin as "alpha" | "beta", Number(ks), title || fchk.name,
-            (phase, p) => !cancelled && setBusy(`${phase}… ${Math.round(p * 100)}%`));
+            (phase, p) => !cancelled && setBusy({ text: phase, p }));
           cubeCache.current[mode] = data;
-          setBusy(null);
         } else if (!data) {
           const cube = cubes.find((c) => String(c.file_id) === mode);
           if (!cube) return;
-          setBusy(`${cube.label} を読み込み中…（${(cube.size / 1024 / 1024).toFixed(0)} MB）`);
-          data = await api.rawText(cube.file_id);
+          const label = `${cube.short || cube.label} を読み込み中（${(cube.size / 1024 / 1024).toFixed(0)} MB）`;
+          setBusy({ text: label, p: 0 });
+          data = await api.rawTextProgress(cube.file_id, cube.size, (p) => !cancelled && setBusy({ text: label, p: 0.95 * p }));
           cubeCache.current[mode] = data;
-          setBusy(null);
         }
+        if (cancelled) return;
+        // 等値面を作るあいだ画面が止まるので、先に「表示を準備中」を出してから描く
+        setBusy({ text: "等値面を作っています", p: 0.97 });
+        await new Promise((r) => setTimeout(r, 30));
         if (cancelled) return;
         const m = v.addModel(data, "cube");
         m.setStyle({}, STYLE);
@@ -134,10 +158,13 @@ export default function Viewer3D({ atoms, cubes, source, fchk, title }: { atoms:
       }
       v.zoomTo();
       v.render();
+      setBusy(null);
     };
+    setViewErr(null);
     draw().catch((e) => {
       console.error(e);
-      setBusy(`表示できませんでした：${String((e as Error).message || e)}`);
+      setBusy(null);
+      setViewErr(`表示できませんでした：${String((e as Error).message || e)}`);
     });
     return () => {
       cancelled = true;
@@ -173,7 +200,8 @@ export default function Viewer3D({ atoms, cubes, source, fchk, title }: { atoms:
     <div className={`viewer-wrap ${full ? "viewer-full" : ""}`} role={full ? "dialog" : undefined} aria-modal={full || undefined} aria-label={full ? "3D 構造（最大化）" : undefined}>
       <div className="viewer" ref={box} aria-label="3D構造（ドラッグで回転・ホイールで拡大）">
         {!atoms && mode === "structure" && <div className="viewer-empty">構造がありません（log・fchk・座標入りの .com がない）</div>}
-        {busy && <div className="viewer-empty">{busy}</div>}
+        {busy && <ProgressRing text={busy.text} p={busy.p} />}
+        {viewErr && !busy && <div className="viewer-empty viewer-err">{viewErr}</div>}
       </div>
       <div className="viewer-bar">
         <button type="button" className={mode === "structure" ? "on" : ""} onClick={() => setMode("structure")}>

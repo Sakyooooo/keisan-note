@@ -37,15 +37,17 @@ function getWorker() {
 /** 軌道の cube（文字列）を作る。spin・k は α/β と軌道の番号（1 から）。 */
 export async function orbitalCube(fileId: number, size: number, spin: "alpha" | "beta", k: number, title: string,
   onProgress?: (phase: string, p: number) => void, maxN = 80): Promise<string> {
-  onProgress?.("fchk を読んでいます", 0);
+  // 進み具合（全体を 0〜1 で）：fchk の先頭 0〜0.08、係数 0.08〜0.12、計算 0.12〜0.97、残りは表示の準備
+  onProgress?.("fchk を読んでいます", 0.02);
   const f = await loadFchk(fileId, size);
   if (f.unsupported) throw new Error(f.unsupported);
+  onProgress?.("軌道の係数を読んでいます", 0.08);
   const C = await readMo(f, (s, e) => api.rawRange(fileId, s, e), spin, k);
-  onProgress?.(`${moName(f, spin, k)} を計算中`, 0);
+  onProgress?.(`${moName(f, spin, k)} を計算中`, 0.12);
   const id = ++seq;
   const mo = spin === "beta" ? f.nmo + k : k; // Gaussian の cube と同じ番号の付け方
   return new Promise<string>((res, rej) => {
-    waiting.set(id, { res, rej, prog: (p) => onProgress?.(`${moName(f, spin, k)} を計算中`, p) });
+    waiting.set(id, { res, rej, prog: (p) => onProgress?.(`${moName(f, spin, k)} を計算中`, 0.12 + 0.85 * p) });
     getWorker().postMessage({ id, f, C, maxN, title, mo });
   });
 }
