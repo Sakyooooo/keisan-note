@@ -64,3 +64,10 @@ mkdirSync(dirname(out), { recursive: true });
 const buf = Buffer.concat([...parts, cd, end]);
 writeFileSync(out, buf);
 console.log("packed", out, buf.length, "bytes,", central.length / 2, "files");
+
+// 初回の準備で読み込むファイルの大きさ（進み具合のバーに使う。圧縮して送られても、ここは元の大きさ）
+const pyo = join(here, "..", "public", "pyodide");
+const sizes = { "py/backend.zip": buf.length };
+for (const n of ["pyodide.asm.wasm", "pyodide.asm.js", "python_stdlib.zip", "pyodide-lock.json"]) sizes["pyodide/" + n] = statSync(join(pyo, n)).size;
+for (const n of readdirSync(pyo)) if (/^sqlite3-.*\.zip$/.test(n)) sizes["pyodide/" + n] = statSync(join(pyo, n)).size;
+writeFileSync(join(here, "..", "public", "py", "sizes.json"), JSON.stringify(sizes));

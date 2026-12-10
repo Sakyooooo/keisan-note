@@ -26,19 +26,81 @@ function saveSoon() {
   saveTimer = setTimeout(() => syncfs(false).catch(() => {}), 300);
 }
 
-async function init({ dbKey, label }) {
-  post({ type: "progress", phase: "Python を準備中…" });
-  if (!py) {
-    py = await loadPyodide({ indexURL: BASE + "pyodide/" });
-    await py.loadPackage("sqlite3");
-    const zip = await (await fetch(BASE + "py/backend.zip", { cache: "no-cache" })).arrayBuffer();
-    py.unpackArchive(zip, "zip", { extractDir: "/py" });
-    py.runPython("import sys; sys.path.insert(0, '/py')");
-    py.FS.mkdirTree("/persist");
-    py.FS.mount(py.FS.filesystems.IDBFS, {}, "/persist");
-    await syncfs(true);
-    web = py.pyimport("backend.web_entry");
+let bootPromise = null;
+
+function progress(phase, pct, cap, extra) {
+  post({ type: "progress", stage: "boot", phase, pct, cap: cap ?? pct, ...(extra || {}) });
+}
+
+// 大きなファイルを先に読み込んで、何バイト届いたかで進み具合を出す（読み込んだものはブラウザのキャッシュに残り、
+// このあと Pyodide が同じファイルを読むときはキャッシュから取る）
+async function prefetch(from, to) {
+  let sizes = {};
+  try {
+    sizes = await (await fetch(BASE + "py/sizes.json", { cache: "no-cache" })).json();
+  } catch {
+    /* 大きさがわからなくても動く */
   }
+  const names = Object.keys(sizes);
+  if (!names.length) return;
+  const total = names.reduce((a, n) => a + sizes[n], 0);
+  let got = 0;
+  let last = 0;
+  const report = () => {
+    const now = Date.now();
+    if (now - last < 120 && got < total) return;
+    last = now;
+    const mb = (x) => (x / 1024 / 1024).toFixed(1);
+    progress(`Python を読み込み中（${mb(Math.min(got, total))} / ${mb(total)} MB）`, from + ((to - from) * Math.min(got, total)) / total);
+  };
+  await Promise.all(
+    names.map(async (n) => {
+      try {
+        const res = await fetch(BASE + n, n.endsWith(".zip") && n.startsWith("py/") ? { cache: "no-cache" } : {});
+        if (!res.body) return;
+        const rd = res.body.getReader();
+        for (;;) {
+          const { done, value } = await rd.read();
+          if (done) break;
+          got += value.length;
+          report();
+        }
+      } catch {
+        /* 失敗しても本番の読み込みで改めて取る */
+      }
+    })
+  );
+  got = total;
+  report();
+}
+
+function boot() {
+  if (!bootPromise) {
+    bootPromise = (async () => {
+      progress("Python を読み込み中…", 0, 5);
+      await prefetch(0, 70);
+      progress("Python を起動中…", 70, 86);
+      py = await loadPyodide({ indexURL: BASE + "pyodide/" });
+      progress("データベースを準備中…", 86, 92);
+      await py.loadPackage("sqlite3");
+      progress("計算ノートを準備中…", 92, 99);
+      const zip = await (await fetch(BASE + "py/backend.zip", { cache: "no-cache" })).arrayBuffer();
+      py.unpackArchive(zip, "zip", { extractDir: "/py" });
+      py.runPython("import sys; sys.path.insert(0, '/py')");
+      py.FS.mkdirTree("/persist");
+      py.FS.mount(py.FS.filesystems.IDBFS, {}, "/persist");
+      await syncfs(true);
+      web = py.pyimport("backend.web_entry");
+      progress("準備ができました", 100, 100, { done: true });
+      return true;
+    })();
+    bootPromise.catch(() => (bootPromise = null));
+  }
+  return bootPromise;
+}
+
+async function init({ dbKey, label }) {
+  await boot();
   web.open_db(`/persist/index_${dbKey}.sqlite`, label);
   return true;
 }
@@ -106,7 +168,7 @@ async function doScan({ entries }) {
   const unreadable = [];
   try {
     plan.parse.forEach((p, i) => {
-      post({ type: "progress", phase: "読み込み中", i, n: plan.parse.length, path: p });
+      post({ type: "progress", stage: "scan", phase: "ファイルを読み込み中", i, n: plan.parse.length, path: p, pct: 5 + (80 * i) / Math.max(1, plan.parse.length), cap: 5 + (80 * (i + 1)) / Math.max(1, plan.parse.length) });
       const e = byPath.get(p);
       const ext = (p.match(/\.[^./]+$/) || [""])[0].toLowerCase();
       const full = "/data/" + p;
@@ -131,7 +193,7 @@ async function doScan({ entries }) {
         const known = plan.known_hashes[p];
         let qh = known && !changed.has(p) ? known[0] : null;
         if (!qh) {
-          post({ type: "progress", phase: "重複を確認中", path: p });
+          post({ type: "progress", stage: "scan", phase: "同じファイルがないか確認中", path: p, pct: 86, cap: 90 });
           try {
             qh = await quickHash(byPath.get(p).file, rs);
           } catch (err) {
@@ -146,7 +208,7 @@ async function doScan({ entries }) {
         for (const p of same) {
           const known = plan.known_hashes[p];
           if (known && known[1] && !changed.has(p) && !hashes[p]) continue;
-          post({ type: "progress", phase: "重複を確認中（全体）", path: p });
+          post({ type: "progress", stage: "scan", phase: "同じファイルがないか確認中", path: p, pct: 88, cap: 90 });
           let fh;
           try {
             fh = await fullHash(byPath.get(p).file, rs);
@@ -157,7 +219,7 @@ async function doScan({ entries }) {
         }
       }
     }
-    post({ type: "progress", phase: "計算をまとめています…" });
+    post({ type: "progress", stage: "scan", phase: "計算をまとめています…", pct: 90, cap: 99 });
     const stats = JSON.parse(web.scan_json(meta, JSON.stringify(hashes)));
     stats.elapsed_s = Math.round((Date.now() - t0) / 10) / 100;
     stats.unreadable = unreadable;
@@ -184,7 +246,8 @@ self.onmessage = async (ev) => {
   const { id, type, args } = ev.data;
   try {
     let result;
-    if (type === "init") result = await init(args);
+    if (type === "boot") result = await boot();
+    else if (type === "init") result = await init(args);
     else if (type === "scan") result = await doScan(args);
     else if (type === "api") result = api(args);
     else if (type === "label") result = web.set_label(args.label);

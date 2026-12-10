@@ -5,6 +5,7 @@ import DetailPanel from "./components/DetailPanel";
 import LineagePanel from "./components/LineagePanel";
 import TodoPage from "./components/TodoPage";
 import ComparePage from "./components/ComparePage";
+import Tour, { TOUR_KEY, TOUR_STEPS } from "./components/Tour";
 
 type View = "lineage" | "todo" | "compare";
 
@@ -31,6 +32,7 @@ export default function App() {
   const [folderNote, setFolderNote] = useState("");
   const [orbs, setOrbs] = useState<OrbitalCalc[]>([]);
   const [err, setErr] = useState<string | null>(null);
+  const [tour, setTour] = useState(false);
 
   const loadAll = useCallback(async (preferGroup?: number | null) => {
     try {
@@ -102,6 +104,28 @@ export default function App() {
     return () => clearTimeout(t);
   }, [q]);
 
+  // 初めて開いたときだけ、使い方ガイドを出す（データが表示されてから）
+  useEffect(() => {
+    if (!status) return;
+    let seen = false;
+    try {
+      seen = !!localStorage.getItem(TOUR_KEY);
+    } catch {
+      seen = true;
+    }
+    if (seen) return;
+    const t = setTimeout(() => {
+      setView("lineage");
+      setTour(true);
+    }, 500);
+    return () => clearTimeout(t);
+  }, [status]);
+
+  const startTour = () => {
+    setView("lineage");
+    setTimeout(() => setTour(true), 50);
+  };
+
   const todo = status?.todo;
   return (
     <div className="app">
@@ -117,13 +141,13 @@ export default function App() {
         <div className="grow" />
         <nav className="tabs" aria-label="画面">
           <button type="button" className={view === "lineage" ? "on" : ""} onClick={() => setView("lineage")}>系譜</button>
-          <button type="button" className={view === "todo" ? "on" : ""} onClick={() => setView("todo")}>
+          <button type="button" data-tour="todo" className={view === "todo" ? "on" : ""} onClick={() => setView("todo")}>
             要対応{todo ? `（${todo.squid_log + todo.incomplete + todo.error}）` : ""}
           </button>
-          <button type="button" className={view === "compare" ? "on" : ""} onClick={() => setView("compare")}>比較</button>
+          <button type="button" data-tour="compare" className={view === "compare" ? "on" : ""} onClick={() => setView("compare")}>比較</button>
           <button type="button" disabled title="Phase 2 で実装">スキャン</button>
         </nav>
-        <div className="search">
+        <div className="search" data-tour="search">
           <label htmlFor="q" className="small muted">検索</label>
           <input id="q" type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="計算名・汎関数・基底・メモ・組成式" />
           {hits.length > 0 && (
@@ -138,7 +162,8 @@ export default function App() {
             </ul>
           )}
         </div>
-        <button type="button" onClick={rescan} disabled={scanning}>{scanning ? "スキャン中…" : "再スキャン"}</button>
+        <button type="button" data-tour="rescan" onClick={rescan} disabled={scanning}>{scanning ? "スキャン中…" : "再スキャン"}</button>
+        <button type="button" data-tour="help" className="help-btn" onClick={startTour} title="使い方をもう一度見る">使い方</button>
       </header>
       {err && <div className="note note-err">サーバーに接続できません：{err}。keisan-note が動いているか確認してください。</div>}
       {status && status.parse_errors.length > 0 && (
@@ -148,7 +173,7 @@ export default function App() {
         </div>
       )}
       <div className="body">
-        <nav className="side" aria-label="分子グループ">
+        <nav className="side" aria-label="分子グループ" data-tour="side">
           <div className="side-label">分子</div>
           {groups.map((g) => (
             <a key={g.id} href="#" className={`side-item ${g.id === groupId && view === "lineage" ? "on" : ""}`}
@@ -206,13 +231,13 @@ export default function App() {
                 <LineagePanel key={gd.group.id + ":" + gd.group.name} data={gd} selected={calcId} onSelect={(id) => setCalcId(id)}
                   onChanged={(g) => loadAll(g ?? groupId)} />
               ) : (
-                <section className="card lineage"><p className="pad muted">読み込み中…</p></section>
+                <section className="card lineage" data-tour="lineage"><p className="pad muted">読み込み中…</p></section>
               )}
               {calcId !== null ? (
                 <DetailPanel calcId={calcId} groups={groups} onSelect={(id, g) => openCalc(id, g)}
                   onChanged={(g) => loadAll(g ?? groupId)} />
               ) : (
-                <aside className="card detail">
+                <aside className="card detail" data-tour="detail">
                   <p className="pad muted">左の表から計算を選ぶと、3D構造・自動要約・値・ファイルが表示されます。</p>
                 </aside>
               )}
@@ -220,6 +245,7 @@ export default function App() {
           )}
         </main>
       </div>
+      {tour && <Tour steps={TOUR_STEPS} onClose={() => setTour(false)} />}
     </div>
   );
 }

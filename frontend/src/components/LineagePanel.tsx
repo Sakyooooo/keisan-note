@@ -22,7 +22,7 @@ export default function LineagePanel({ data, selected, onSelect, onChanged }: Pr
   };
   const common = data.common;
   return (
-    <section className="card lineage">
+    <section className="card lineage" data-tour="lineage">
       <div className="card-head">
         {editing ? (
           <form className="row-wrap" onSubmit={(e) => { e.preventDefault(); confirm(); }}>

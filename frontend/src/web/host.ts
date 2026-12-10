@@ -4,7 +4,7 @@
 export const IS_WEB = import.meta.env.VITE_TARGET === "web";
 
 type Entry = { path: string; size: number; mtime: number; file: File };
-export type Progress = { phase: string; i?: number; n?: number; path?: string };
+export type Progress = { stage?: "boot" | "scan"; phase: string; pct?: number; cap?: number; i?: number; n?: number; path?: string; done?: boolean };
 
 const SKIP_DIRS = new Set([".git", "__pycache__", ".ipynb_checkpoints"]);
 
@@ -114,9 +114,15 @@ export async function openFolder(src: { handle?: FileSystemDirectoryHandle; file
   return rescan(progress);
 }
 
+/** フォルダを選ぶ前から Python の準備を始めておく（初回の待ち時間を短くする）。 */
+export function warmUp(progress: (p: Progress) => void) {
+  onProgress = progress;
+  return call<boolean>("boot", {});
+}
+
 export async function rescan(progress?: (p: Progress) => void) {
   if (progress) onProgress = progress;
-  onProgress({ phase: "フォルダを確認中…" });
+  onProgress({ stage: "scan", phase: "フォルダの中を確認中…", pct: 0, cap: 5 });
   entries = dirHandle ? await walk(dirHandle) : fromFileList(fileList || []);
   return call<Record<string, unknown>>("scan", { entries });
 }
