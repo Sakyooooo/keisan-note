@@ -8,7 +8,7 @@ import threading
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from .api_core import ApiError, Text, build_routes
@@ -57,13 +57,22 @@ def create_app(root: str | Path, db_path: str | Path | None = None, initial_scan
     router = build_routes(st)
 
     @app.get("/api/files/{fid}/raw")
-    def raw(fid: int):
+    def raw(fid: int, start: int | None = None, end: int | None = None):
+        """ファイルの中身（読むだけ）。start・end を付けると、その範囲のバイトだけ返す（大きな fchk から軌道 1 本分を読むときなど）。"""
         f = st.conn.execute("SELECT path, name FROM files WHERE id=?", (fid,)).fetchone()
         if not f:
             raise HTTPException(404)
         p = (st.root / f["path"]).resolve()
         if st.root not in p.parents and p != st.root:
             raise HTTPException(403)
+        if start is not None:
+            size = p.stat().st_size
+            a = max(0, min(start, size))
+            b = size if end is None else max(a, min(end, size))
+            with open(p, "rb") as fh:
+                fh.seek(a)
+                data = fh.read(b - a)
+            return Response(data, media_type="application/octet-stream")
         return FileResponse(p, media_type="text/plain", filename=f["name"])
 
     @app.api_route("/api/{path:path}", methods=["GET", "POST", "PUT", "DELETE"])

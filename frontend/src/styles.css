@@ -214,3 +214,7 @@ td.num, th.num { text-align: right; }
 .tour-skip { background: none; border: none; color: var(--muted); padding-left: 0; text-decoration: underline; cursor: pointer; }
 .help-btn { white-space: nowrap; }
 @media (prefers-reduced-motion: reduce) { .tour-hole, .tour-tip { transition: none; } }
+
+/* fchk から計算する軌道の選択 */
+.orb-pick { max-width: 260px; font-size: 12px; padding: 3px 6px; border-radius: 6px; border: 1px solid var(--line, #d6dbe1); background: #fff; }
+.orb-pick.on { border-color: #0B5F86; box-shadow: 0 0 0 1px #0B5F86 inset; }

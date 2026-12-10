@@ -159,7 +159,7 @@ export type FchkInfo = {
 };
 export type FchkResult = { ok: boolean; path?: string; message: string; log?: string };
 
-import { IS_WEB, apiCall, readFileText, rescan as webRescan } from "./web/host";
+import { IS_WEB, apiCall, readFileRange, readFileText, rescan as webRescan } from "./web/host";
 
 async function req<T>(method: string, url: string, body?: unknown): Promise<T> {
   if (IS_WEB) {
@@ -221,5 +221,9 @@ export const api = {
   choices: () => get<Choice[]>("/api/compare/choices"),
   spin: () => get<SpinPair[]>("/api/compare/spin"),
   auto: () => get<AutoSystem[]>("/api/compare/auto"),
+  rawRange: async (fileId: number, start: number, end: number): Promise<Uint8Array> =>
+    IS_WEB
+      ? readFileRange(fileId, start, end)
+      : new Uint8Array(await (await fetch(`/api/files/${fileId}/raw?start=${start}&end=${end}`)).arrayBuffer()),
   rawText: async (fileId: number) => (IS_WEB ? readFileText(fileId) : (await fetch(`/api/files/${fileId}/raw`)).text()),
 };

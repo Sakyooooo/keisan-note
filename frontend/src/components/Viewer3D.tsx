@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import * as $3Dmol from "3dmol";
 import { api, Atom } from "../api";
+import { Fchk, moName } from "../orbital/fchk";
+import { loadFchk, orbitalCube } from "../orbital/compute";
 
 type Cube = { file_id: number; label: string; short?: string; spin?: string | null; somo?: boolean; size: number };
 
@@ -21,7 +23,28 @@ function toXyz(atoms: Atom[]) {
 
 const STYLE = { stick: { radius: 0.12, colorscheme: "Jmol" }, sphere: { scale: 0.22, colorscheme: "Jmol" } };
 
-export default function Viewer3D({ atoms, cubes, source }: { atoms: Atom[] | null; cubes: Cube[]; source: string | null }) {
+type FchkRef = { file_id: number; size: number; name: string };
+
+const HARTREE_EV = 27.211386;
+
+/** fchk から計算できる軌道の選択肢（HOMO・LUMO の前後 10 本ずつ。開殻は α・β） */
+function orbitalOptions(f: Fchk) {
+  const groups: { label: string; items: { value: string; label: string }[] }[] = [];
+  const spins: ("alpha" | "beta")[] = f.beta ? ["alpha", "beta"] : ["alpha"];
+  for (const spin of spins) {
+    const top = spin === "beta" ? f.nb : f.na;
+    const E = spin === "beta" ? f.eBeta || f.eAlpha : f.eAlpha;
+    const items = [];
+    for (let k = Math.min(f.nmo, top + 10); k >= Math.max(1, (spin === "alpha" ? Math.min(f.nb, f.na) : top) - 9); k--) {
+      const e = E[k - 1];
+      items.push({ value: `calc:${spin}:${k}`, label: `${moName(f, spin, k)}（${e !== undefined ? (e * HARTREE_EV).toFixed(2).replace("-", "−") + " eV、" : ""}MO ${k}）` });
+    }
+    groups.push({ label: spins.length > 1 ? (spin === "alpha" ? "α 軌道" : "β 軌道") : "軌道", items });
+  }
+  return groups;
+}
+
+export default function Viewer3D({ atoms, cubes, source, fchk, title }: { atoms: Atom[] | null; cubes: Cube[]; source: string | null; fchk?: FchkRef | null; title?: string }) {
   const box = useRef<HTMLDivElement>(null);
   const viewer = useRef<any>(null);
   const [mode, setMode] = useState<string>("structure");
@@ -29,7 +52,23 @@ export default function Viewer3D({ atoms, cubes, source }: { atoms: Atom[] | nul
   const [busy, setBusy] = useState<string | null>(null);
   const [full, setFull] = useState(false);
   const [glError] = useState(() => webglProblem());
-  const cubeCache = useRef<Record<number, string>>({});
+  const cubeCache = useRef<Record<string, string>>({});
+  const [head, setHead] = useState<Fchk | null>(null);
+  const [headErr, setHeadErr] = useState<string | null>(null);
+
+  // fchk があれば、先頭（基底関数・軌道エネルギー）だけ読んでおく
+  useEffect(() => {
+    setHead(null);
+    setHeadErr(null);
+    if (!fchk) return;
+    let off = false;
+    loadFchk(fchk.file_id, fchk.size)
+      .then((f) => !off && (f.unsupported ? setHeadErr(f.unsupported) : setHead(f)))
+      .catch((e) => !off && setHeadErr(String((e as Error).message || e)));
+    return () => {
+      off = true;
+    };
+  }, [fchk?.file_id, fchk?.size]);
 
   useEffect(() => {
     setMode("structure");
@@ -63,13 +102,20 @@ export default function Viewer3D({ atoms, cubes, source }: { atoms: Atom[] | nul
             v.addLabel(`Bq${i + 1}`, { position: { x: a.x, y: a.y, z: a.z }, fontSize: 11, backgroundOpacity: 0.6 });
           });
       } else {
-        const cube = cubes.find((c) => String(c.file_id) === mode);
-        if (!cube) return;
-        let data = cubeCache.current[cube.file_id];
-        if (!data) {
+        let data = cubeCache.current[mode];
+        if (!data && mode.startsWith("calc:") && fchk) {
+          const [, spin, ks] = mode.split(":");
+          setBusy("fchk を読んでいます…");
+          data = await orbitalCube(fchk.file_id, fchk.size, spin as "alpha" | "beta", Number(ks), title || fchk.name,
+            (phase, p) => !cancelled && setBusy(`${phase}… ${Math.round(p * 100)}%`));
+          cubeCache.current[mode] = data;
+          setBusy(null);
+        } else if (!data) {
+          const cube = cubes.find((c) => String(c.file_id) === mode);
+          if (!cube) return;
           setBusy(`${cube.label} を読み込み中…（${(cube.size / 1024 / 1024).toFixed(0)} MB）`);
           data = await api.rawText(cube.file_id);
-          cubeCache.current[cube.file_id] = data;
+          cubeCache.current[mode] = data;
           setBusy(null);
         }
         if (cancelled) return;
@@ -90,13 +136,14 @@ export default function Viewer3D({ atoms, cubes, source }: { atoms: Atom[] | nul
       v.render();
     };
     draw().catch((e) => {
-      setBusy(null);
       console.error(e);
+      setBusy(`表示できませんでした：${String((e as Error).message || e)}`);
     });
     return () => {
       cancelled = true;
     };
-  }, [atoms, mode, labels, cubes, glError]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [atoms, mode, labels, cubes, glError, fchk?.file_id, fchk?.size, title]);
 
   // 最大化：大きさが変わったら描き直す・Esc で戻る
   useEffect(() => {
@@ -137,6 +184,18 @@ export default function Viewer3D({ atoms, cubes, source }: { atoms: Atom[] | nul
             {c.short || c.label.replace(/（.*）/, "")}
           </button>
         ))}
+        {fchk && (
+          <select className={`orb-pick ${mode.startsWith("calc:") ? "on" : ""}`} value={mode.startsWith("calc:") ? mode : ""}
+            disabled={!head} title={headErr ? `軌道を計算できません：${headErr}` : ".fchk の MO 係数から軌道を計算して表示します（cube がなくても見られます）"}
+            onChange={(e) => e.target.value && setMode(e.target.value)} aria-label="fchk から計算する軌道">
+            <option value="">{headErr ? "軌道を計算できません" : head ? "軌道を選ぶ（fchk から計算）" : "軌道（fchk を読み込み中…）"}</option>
+            {head && orbitalOptions(head).map((g) => (
+              <optgroup key={g.label} label={g.label}>
+                {g.items.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+              </optgroup>
+            ))}
+          </select>
+        )}
         <button type="button" className={labels ? "on" : ""} onClick={() => setLabels(!labels)}>
           原子番号
         </button>

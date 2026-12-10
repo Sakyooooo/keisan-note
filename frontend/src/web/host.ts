@@ -147,5 +147,14 @@ export async function readFileText(fileId: number): Promise<string> {
   return e.file.text();
 }
 
+/** 元のファイルの一部（start〜end バイト）を読む。大きな fchk から必要なところだけ取るときに使う。 */
+export async function readFileRange(fileId: number, start: number, end: number): Promise<Uint8Array> {
+  const r = await apiCall("GET", `/api/files/${fileId}/info`);
+  const info = r.body as { path: string };
+  const e = entries.find((x) => x.path === info.path);
+  if (!e) throw new Error("ファイルが見つかりません：" + info.path);
+  return new Uint8Array(await e.file.slice(start, end).arrayBuffer());
+}
+
 // 動作確認用（開発者ツールから API を呼べるように）
 (window as unknown as { __kn_api?: typeof apiCall }).__kn_api = apiCall;
