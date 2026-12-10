@@ -157,7 +157,18 @@ td.num, th.num { text-align: right; }
 .boot-card h1 { margin: 0 0 10px; font-size: 22px; }
 .boot-card p { line-height: 1.8; margin: 0 0 12px; }
 .boot-points { margin: 0 0 18px; padding-left: 20px; line-height: 1.9; font-size: 13px; }
-.boot-prog { display: flex; flex-direction: column; gap: 4px; padding: 12px; background: var(--fchk-bg); border-radius: 8px; }
+.boot-prog { display: flex; flex-direction: column; gap: 8px; padding: 14px; background: var(--fchk-bg); border-radius: 8px; }
+.boot-prog-head { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
+.pbar { height: 10px; border-radius: 999px; background: rgba(11, 95, 134, 0.14); overflow: hidden; }
+.pbar.thin { height: 4px; }
+.pbar-fill { height: 100%; border-radius: 999px; background: #0B5F86; transition: width 0.15s linear; }
+.boot-steps { margin: 0; padding-left: 20px; font-size: 13px; line-height: 1.8; color: var(--muted, #6b7280); }
+.boot-steps li.on { color: inherit; font-weight: 600; color: #0B5F86; }
+.boot-steps li.done { color: inherit; }
+.boot-steps li.done::after { content: " ✓"; color: #1a8f1a; }
+.boot-warm { margin-top: 12px; display: flex; flex-direction: column; gap: 4px; }
+.boot-warm-row { display: flex; justify-content: space-between; gap: 12px; }
+.ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .boot-foot { margin-top: 18px !important; }
 .filebtn { display: inline-flex; align-items: center; height: 32px; padding: 0 12px; border: 1px solid #d6d6d0; background: #fff; border-radius: 6px; cursor: pointer; font-size: 13px; }
 .filebtn:hover { background: #f1f1ed; }
@@ -184,3 +195,22 @@ td.num, th.num { text-align: right; }
 .fchk-set { display: grid; gap: 6px; margin: 6px 0; }
 .fchk-set label { display: grid; grid-template-columns: 110px 1fr; align-items: center; gap: 6px; }
 .fchk-set input { font-family: var(--mono, monospace); font-size: 12px; }
+
+/* 進み具合のバー（起動画面）は白い溝に */
+.boot-prog .pbar { background: #fff; }
+
+/* 使い方ガイド */
+.tour { position: fixed; inset: 0; z-index: 1000; }
+.tour-block { position: fixed; inset: 0; }
+.tour-hole { position: fixed; border-radius: 10px; box-shadow: 0 0 0 9999px rgba(15, 23, 32, 0.62); outline: 2px solid #fff;
+  pointer-events: none; transition: top 0.25s ease, left 0.25s ease, width 0.25s ease, height 0.25s ease; }
+.tour-tip { position: fixed; padding: 16px 16px 12px; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.25); transition: top 0.25s ease, left 0.25s ease; }
+.tour-tip h3 { margin: 2px 0 6px; font-size: 16px; color: #0B5F86; }
+.tour-tip p { margin: 0 0 10px; line-height: 1.7; font-size: 13px; }
+.tour-dots { display: flex; gap: 5px; margin-bottom: 10px; }
+.tour-dots span { width: 6px; height: 6px; border-radius: 50%; background: #d6dbe1; }
+.tour-dots span.on { background: #0B5F86; }
+.tour-btns { display: flex; gap: 8px; align-items: center; }
+.tour-skip { background: none; border: none; color: var(--muted); padding-left: 0; text-decoration: underline; cursor: pointer; }
+.help-btn { white-space: nowrap; }
+@media (prefers-reduced-motion: reduce) { .tour-hole, .tour-tip { transition: none; } }

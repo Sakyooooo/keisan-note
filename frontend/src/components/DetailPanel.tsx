@@ -36,8 +36,8 @@ export default function DetailPanel({ calcId, groups, onSelect, onChanged }: Pro
     };
   }, [calcId]);
 
-  if (err) return <aside className="card detail"><p className="pad">読み込めませんでした：{err}</p></aside>;
-  if (!d) return <aside className="card detail"><p className="pad muted">読み込み中…</p></aside>;
+  if (err) return <aside className="card detail" data-tour="detail"><p className="pad">読み込めませんでした：{err}</p></aside>;
+  if (!d) return <aside className="card detail" data-tour="detail"><p className="pad muted">読み込み中…</p></aside>;
 
   const st = STATUS[d.status] || STATUS.no_log;
   const fin = gaussianDate(d.finished_at);
@@ -79,7 +79,7 @@ export default function DetailPanel({ calcId, groups, onSelect, onChanged }: Pro
   const scfType = d.route ? "" : "";
   const nBq = d.detail?.n_bq || 0;
   return (
-    <aside className="card detail">
+    <aside className="card detail" data-tour="detail">
       <div className="detail-head">
         <h2 className="mono">{d.display_name}</h2>
         <span className={`pill ${st.cls}`}>{statusLabel(d.status, d.error_link)}</span>
