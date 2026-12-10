@@ -218,3 +218,12 @@ td.num, th.num { text-align: right; }
 /* fchk から計算する軌道の選択 */
 .orb-pick { max-width: 260px; font-size: 12px; padding: 3px 6px; border-radius: 6px; border: 1px solid var(--line, #d6dbe1); background: #fff; }
 .orb-pick.on { border-color: #0B5F86; box-shadow: 0 0 0 1px #0B5F86 inset; }
+
+/* 3D 表示の読み込み・計算中のリング */
+.viewer-busy { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;
+  background: rgba(238, 240, 242, 0.72); z-index: 3; pointer-events: none; }
+.viewer-busy-text { font-size: 13px; color: #0B5F86; font-weight: 600; background: rgba(255,255,255,0.85); padding: 2px 10px; border-radius: 999px; }
+.viewer-busy svg.spin { animation: kn-spin 0.9s linear infinite; }
+@keyframes kn-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .viewer-busy svg.spin { animation-duration: 3s; } }
+.viewer-err { color: #b42318; padding: 0 16px; text-align: center; }

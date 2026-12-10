@@ -225,5 +225,30 @@ export const api = {
     IS_WEB
       ? readFileRange(fileId, start, end)
       : new Uint8Array(await (await fetch(`/api/files/${fileId}/raw?start=${start}&end=${end}`)).arrayBuffer()),
+  /** ファイル全体を読む（読んだ割合を onProgress に 0〜1 で知らせる）。 */
+  rawTextProgress: async (fileId: number, size: number, onProgress: (p: number) => void): Promise<string> => {
+    const CH = 8 * 1024 * 1024;
+    const dec = new TextDecoder();
+    let out = "";
+    if (IS_WEB) {
+      for (let pos = 0; pos < size; pos += CH) {
+        out += dec.decode(await readFileRange(fileId, pos, Math.min(size, pos + CH)), { stream: true });
+        onProgress(Math.min(1, (pos + CH) / size));
+      }
+      return out + dec.decode();
+    }
+    const res = await fetch(`/api/files/${fileId}/raw`);
+    if (!res.body) return res.text();
+    const rd = res.body.getReader();
+    let got = 0;
+    for (;;) {
+      const { done, value } = await rd.read();
+      if (done) break;
+      got += value.length;
+      out += dec.decode(value, { stream: true });
+      onProgress(size ? Math.min(1, got / size) : 0);
+    }
+    return out + dec.decode();
+  },
   rawText: async (fileId: number) => (IS_WEB ? readFileText(fileId) : (await fetch(`/api/files/${fileId}/raw`)).text()),
 };
