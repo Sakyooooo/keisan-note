@@ -87,7 +87,8 @@ export default function DetailPanel({ calcId, groups, onSelect, onChanged }: Pro
         {fin && <span className="muted small">{fin} 終了</span>}
       </div>
 
-      <Viewer3D atoms={d.structure} cubes={d.cubes} source={d.structure_source} />
+      <Viewer3D atoms={d.structure} cubes={d.cubes} source={d.structure_source} title={d.display_name}
+        fchk={(() => { const f = d.files.find((x: { role: string }) => x.role === "fchk"); return f ? { file_id: f.id, size: f.size, name: f.name } : null; })()} />
 
       <section className="pad">
         <div className="label">自動要約</div>
