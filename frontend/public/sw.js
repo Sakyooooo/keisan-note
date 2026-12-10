@@ -3,7 +3,7 @@
  * 計算ファイルは扱わない（読み込んだファイルはワーカーの中だけで読み、ここは通らない）。
  * 取り方：まずネットから取り（新しい版があればそれを使う）、つながらないときだけキャッシュを使う。
  */
-const CACHE = "keisan-note-v2";
+const CACHE = "keisan-note-v3";
 
 // 初回：画面の本体（index.html と、そこから読む JS・CSS）を先にキャッシュしておく
 async function precache() {
