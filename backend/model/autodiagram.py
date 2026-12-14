@@ -133,6 +133,77 @@ def _struct_dist(a, b, cutoff: float = 6.0) -> float | None:
     return (tot / n) ** 0.5 if n else None
 
 
+# 共有結合半径（Å）。結合しているかどうかの判定に使う（frontend の geom.ts と同じ値・同じ基準）
+_RCOV = {
+    "H": 0.31, "B": 0.84, "C": 0.76, "N": 0.71, "O": 0.66, "F": 0.57, "Si": 1.11, "P": 1.07, "S": 1.05, "Cl": 1.02,
+    "Br": 1.2, "I": 1.39, "Li": 1.28, "Na": 1.66, "K": 2.03, "Mg": 1.41, "Al": 1.21, "Sn": 1.39, "Se": 1.2,
+    "Ti": 1.6, "V": 1.53, "Cr": 1.39, "Mn": 1.39, "Fe": 1.32, "Co": 1.26, "Ni": 1.24, "Cu": 1.32, "Zn": 1.22,
+    "Zr": 1.75, "Nb": 1.64, "Mo": 1.54, "Ru": 1.46, "Rh": 1.42, "Pd": 1.39, "Ag": 1.45,
+    "Hf": 1.75, "Ta": 1.7, "W": 1.62, "Re": 1.51, "Os": 1.44, "Ir": 1.41, "Pt": 1.36, "Au": 1.36,
+}
+_METALS = {"Li", "Na", "K", "Mg", "Al", "Ti", "V", "Cr", "Mn", "Fe", "Co", "Ni", "Cu", "Zn", "Zr", "Nb", "Mo", "Ru",
+           "Rh", "Pd", "Ag", "Hf", "Ta", "W", "Re", "Os", "Ir", "Pt", "Au", "Sn"}
+
+
+def _bond_limit(ei: str, ej: str) -> float:
+    s = _RCOV.get(ei, 1.5) + _RCOV.get(ej, 1.5)
+    return s * (1.15 if ei in _METALS or ej in _METALS else 1.2)
+
+
+def _pdist(a, i, j) -> float:
+    return ((a[i]["x"] - a[j]["x"]) ** 2 + (a[i]["y"] - a[j]["y"]) ** 2 + (a[i]["z"] - a[j]["z"]) ** 2) ** 0.5
+
+
+def _reactive_pairs(structs) -> list[tuple[int, int]]:
+    """どれかの構造で結合していて、別のどれかの構造では結合していない重原子の組（＝反応で作られる・切れる結合）。
+    アリール基やメチル基の回転では結合のつながりは変わらないので、ここには入らない。"""
+    a0 = structs[0]
+    heavy = [i for i, x in enumerate(a0) if x["el"] != "H"]
+    pairs = []
+    for ii, i in enumerate(heavy):
+        for j in heavy[ii + 1:]:
+            lim = _bond_limit(a0[i]["el"], a0[j]["el"])
+            ds = [_pdist(a, i, j) for a in structs]
+            if min(ds) < lim <= max(ds):
+                pairs.append((i, j))
+    return pairs
+
+
+def _rx_dist(a, b, pairs) -> float:
+    """反応で変わる結合の長さだけを比べた違い（Å、二乗平均平方根）"""
+    return (sum((_pdist(a, i, j) - _pdist(b, i, j)) ** 2 for i, j in pairs) / len(pairs)) ** 0.5
+
+
+def _path_order(start, rest, kinds) -> tuple[list, bool] | None:
+    """反応で変わる結合の長さの変化がいちばん少なくなる並び（前駆錯体から始め、TS どうしは隣り合わない）を
+    全部の並べ方から選ぶ。構造が比べられない、または候補が多すぎるときは None。"""
+    rows = [start] + rest
+    structs = [_atoms(r) for r in rows]
+    if any(s is None for s in structs) or len({len(s) for s in structs}) != 1 or len(rest) > 7:
+        return None
+    if any(x["el"] != y["el"] for s in structs[1:] for x, y in zip(structs[0], s)):
+        return None
+    pairs = _reactive_pairs(structs)
+    if not pairs:
+        return None
+    n = len(rows)
+    D = [[_rx_dist(structs[i], structs[j], pairs) for j in range(n)] for i in range(n)]
+    kind = [kinds.get(id(r), "") for r in rows]
+    best = None
+    for perm in itertools.permutations(range(1, n)):
+        seq = (0,) + perm
+        if any(kind[x] == "ts" and kind[y] == "ts" for x, y in zip(seq, seq[1:])):
+            continue
+        if kind[seq[-1]] == "ts" and any(kind[k] != "ts" for k in perm):
+            continue  # 最後は安定構造で終わる（安定構造が残っているなら）
+        cost = sum(D[x][y] for x, y in zip(seq, seq[1:]))
+        if best is None or cost < best[0] - 1e-9:
+            best = (cost, seq)
+    if best is None:
+        return None
+    return [rows[k] for k in best[1]], True
+
+
 def _chain_order(start, rest):
     """start から、構造がいちばん近いものを順にたどって並べる（前駆錯体→TS→生成物→次のTS→…）。
     構造が比べられないものは、元の順のまま最後に付ける。"""
@@ -294,7 +365,8 @@ def _describe(conn, tot, states, cls_rows, all_rows) -> dict | None:
     ordered = named
     if len(named) >= 3:
         start = before[0] if before else named[0]
-        chained, all_ok = _chain_order(start, [r for r in named if r is not start])
+        others = [r for r in named if r is not start]
+        chained, all_ok = _path_order(start, others, kinds) or _chain_order(start, others)
         if all_ok:
             ordered = chained
             if before or ts:
