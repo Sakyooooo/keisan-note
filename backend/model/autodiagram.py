@@ -14,7 +14,7 @@ import json
 import re
 from collections import Counter
 
-from .compare import _formula_counts, _formula_str, _solv_text
+from .compare import _formula_counts, _formula_str, _solv_text, count_imag
 
 STATUS_MISSING = {
     "no_log": "log 未取得（SQUID から取ってくる）",
@@ -26,6 +26,10 @@ STATUS_MISSING = {
 BEFORE_WORDS = re.compile(r"pre|react|start|complex|int(?!er)|adduct", re.I)
 AFTER_WORDS = re.compile(r"prod|after|final|cyclo|ring|insert", re.I)
 MAX_SPECIES = 3
+# 構造の違いがこれ（Å）より小さい安定構造・TS は同じもの（再計算）とみなし、新しい方だけ使う
+SAME_STRUCT = 0.15
+# 反応の順に並べるときに比べる原子間距離の上限（Å）。結合とその少し外側だけを見る
+CHAIN_CUTOFF = 3.0
 
 
 def _jt(r) -> list[str]:
@@ -109,8 +113,10 @@ def _atoms(r):
     return a or None
 
 
-def _struct_dist(a, b) -> float | None:
-    """2つの構造の違い（原子間距離行列の差の二乗平均平方根、Å）。原子の並びがそろわなければ None。"""
+def _struct_dist(a, b, cutoff: float = 6.0) -> float | None:
+    """2つの構造の違い（原子間距離行列の差の二乗平均平方根、Å）。原子の並びがそろわなければ None。
+    cutoff より近い原子の組だけを見る。小さくすると結合のつながり方の変化を見て、
+    アリール基の回転のような遠くの配座の違いに引っぱられにくい。"""
     if a is None or b is None or len(a) != len(b) or any(x["el"] != y["el"] for x, y in zip(a, b)):
         return None
     heavy = [i for i, x in enumerate(a) if x["el"] != "H"] or list(range(len(a)))
@@ -121,7 +127,7 @@ def _struct_dist(a, b) -> float | None:
         for j in range(i + 1, len(pa)):
             da = sum((pa[i][k] - pa[j][k]) ** 2 for k in range(3)) ** 0.5
             db = sum((pb[i][k] - pb[j][k]) ** 2 for k in range(3)) ** 0.5
-            if min(da, db) < 6.0:  # 近いところの変化だけを見る（遠くの配座の揺れに引っぱられない）
+            if min(da, db) < cutoff:
                 tot += (da - db) ** 2
                 n += 1
     return (tot / n) ** 0.5 if n else None
@@ -136,7 +142,7 @@ def _chain_order(start, rest):
         cur = atoms[id(order[-1])]
         best = None
         for r in left:
-            d = _struct_dist(cur, atoms[id(r)])
+            d = _struct_dist(cur, atoms[id(r)], CHAIN_CUTOFF)
             if d is not None and (best is None or d < best[0]):
                 best = (d, r)
         if best is None:
@@ -144,6 +150,17 @@ def _chain_order(start, rest):
         order.append(best[1])
         left.remove(best[1])
     return order + left, not left
+
+
+def _dedupe(rs):
+    """同じ構造の計算し直し（X と X2 など）は新しい方だけ残す。"""
+    keep = []
+    for r in sorted(rs, key=lambda r: -(r["sort_time"] or 0)):
+        a = _atoms(r)
+        if any((d := _struct_dist(a, _atoms(k))) is not None and d < SAME_STRUCT for k in keep):
+            continue
+        keep.append(r)
+    return [r for r in rs if r in keep]
 
 
 def _total(slots) -> tuple:
@@ -156,9 +173,10 @@ def _total(slots) -> tuple:
 
 
 def find_systems(conn) -> list[dict]:
-    rows = [r for r in conn.execute("SELECT c.*, g.name AS gname FROM calculations c LEFT JOIN groups g ON g.id=c.group_id "
-                                    "WHERE c.formula IS NOT NULL AND c.formula != ''")
+    rows = [dict(r) for r in conn.execute("SELECT c.*, g.name AS gname FROM calculations c LEFT JOIN groups g ON g.id=c.group_id "
+                                          "WHERE c.formula IS NOT NULL AND c.formula != ''")
             if _is_structure(r)]
+    count_imag(conn, rows)
     all_rows = rows
     classes: dict[tuple, list] = {}
     for r in rows:
@@ -256,8 +274,8 @@ def _describe(conn, tot, states, cls_rows, all_rows) -> dict | None:
         return r["display_name"] or r["name"]
 
     big_states = []
-    ts = big.ts()
-    stable = big.stable()
+    ts = _dedupe(big.ts())
+    stable = _dedupe(big.stable())
     before = [r for r in stable if BEFORE_WORDS.search(r["name"]) and not AFTER_WORDS.search(r["name"])]
     after = [r for r in stable if r not in before]
     order_note = None
