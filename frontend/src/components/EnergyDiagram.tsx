@@ -46,9 +46,16 @@ function Mol({ pr, sc, cx, cy, interactive, onDown, onReset }: {
   // 奥から順に描く（z は奥が大きい）
   type It = { z: number; el: JSX.Element };
   const items: It[] = [];
-  pr.bonds.forEach(([i, j], k) => {
+  pr.bonds.forEach(([i, j, weak], k) => {
     const a = pr.pts[i], b = pr.pts[j];
     const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+    if (weak) {
+      // 金属の近くにあるが配位していない（弱い接触）：細い灰色の点線
+      items.push({ z: Math.max(a.z, b.z) + 0.01, el: (
+        <line key={"b" + k} x1={X(a.x)} y1={Y(a.y)} x2={X(b.x)} y2={Y(b.y)} stroke="#9AA3AD" strokeWidth={Math.max(0.6, bw * 0.45)}
+          strokeDasharray={`${Math.max(1.5, bw)} ${Math.max(1.5, bw * 1.2)}`} strokeLinecap="round" />) });
+      return;
+    }
     items.push({ z: Math.max(a.z, b.z) + 0.01, el: (
       <g key={"b" + k}>
         <line x1={X(a.x)} y1={Y(a.y)} x2={X(mx)} y2={Y(my)} stroke={a.el === "H" ? "#B8B8B8" : atomColor(a.el)} strokeWidth={bw} strokeLinecap="round" />

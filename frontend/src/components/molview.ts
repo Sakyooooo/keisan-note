@@ -1,4 +1,5 @@
 // 計算の最終構造を 2D に投影して、球棒モデルとして SVG に描くための計算。
+import { isMetal, limits, METALS } from "./geom";
 export type Atom = [string, number, number, number];
 export type View = { rx?: number; ry?: number; rz?: number; m?: number[] };
 export type Mat = number[]; // 3×3（行優先）
@@ -33,14 +34,6 @@ export function dragRotate(m: Mat, dx: number, dy: number): Mat {
   return mul(r, m).map((x) => Math.round(x * 1e5) / 1e5);
 }
 
-const RCOV: Record<string, number> = {
-  H: 0.31, B: 0.84, C: 0.76, N: 0.71, O: 0.66, F: 0.57, Si: 1.11, P: 1.07, S: 1.05, Cl: 1.02, Br: 1.2, I: 1.39,
-  Li: 1.28, Na: 1.66, K: 2.03, Mg: 1.41, Al: 1.21, Sn: 1.39, Se: 1.2,
-  Ti: 1.6, V: 1.53, Cr: 1.39, Mn: 1.39, Fe: 1.32, Co: 1.26, Ni: 1.24, Cu: 1.32, Zn: 1.22,
-  Zr: 1.75, Nb: 1.64, Mo: 1.54, Ru: 1.46, Rh: 1.42, Pd: 1.39, Ag: 1.45,
-  Hf: 1.75, Ta: 1.7, W: 1.62, Re: 1.51, Os: 1.44, Ir: 1.41, Pt: 1.36, Au: 1.36,
-};
-const METALS = new Set(["Li", "Na", "K", "Mg", "Al", "Ti", "V", "Cr", "Mn", "Fe", "Co", "Ni", "Cu", "Zn", "Zr", "Nb", "Mo", "Ru", "Rh", "Pd", "Ag", "Hf", "Ta", "W", "Re", "Os", "Ir", "Pt", "Au", "Sn"]);
 const COLOR: Record<string, string> = {
   H: "#E8E8E8", C: "#555555", N: "#3B5BDB", O: "#E03131", F: "#5FB83A", Cl: "#2F9E44", Br: "#A5442A", I: "#7048A8",
   P: "#F08C00", S: "#E8B400", B: "#F59F9F", Si: "#C8A060",
@@ -48,12 +41,12 @@ const COLOR: Record<string, string> = {
 export function atomColor(el: string) {
   return COLOR[el] || (METALS.has(el) ? "#1C7ED6" : "#AE3EC9");
 }
+export { isMetal };
 export function atomRadius(el: string) {
   if (el === "H") return 0.2;
   if (METALS.has(el)) return 0.48;
   return el === "C" ? 0.28 : 0.32;
 }
-export const isMetal = (el: string) => METALS.has(el);
 
 // 3×3 対称行列の固有ベクトル（ヤコビ法）
 function eig3(a: number[][]): { vals: number[]; vecs: number[][] } {
@@ -88,7 +81,8 @@ const cross = (a: number[], b: number[]) => [a[1] * b[2] - a[2] * b[1], a[2] * b
 
 export type Projected = {
   pts: { el: string; x: number; y: number; z: number; i: number }[];
-  bonds: [number, number][];
+  /** [i, j, 弱い接触か]。弱い接触（金属の近くにあるが配位していない）は点線で描く */
+  bonds: [number, number, boolean][];
   minX: number; maxX: number; minY: number; maxY: number;
 };
 
@@ -99,23 +93,23 @@ export function project(atoms: Atom[], view: View = {}, showH = false): Projecte
   for (const a of atoms) { cen[0] += a[1] / n; cen[1] += a[2] / n; cen[2] += a[3] / n; }
   const P = atoms.map((a) => [a[1] - cen[0], a[2] - cen[1], a[3] - cen[2]]);
 
-  // 結合（共有結合半径の和 × 1.2 以内）
-  const bonds: [number, number][] = [];
+  // 結合（共有結合半径の和 × 1.2 以内。金属まわりは geom.ts の limits）
+  const bonds: [number, number, boolean][] = [];
   for (let i = 0; i < n; i++) {
     for (let j = i + 1; j < n; j++) {
       const ei = atoms[i][0], ej = atoms[j][0];
       if (ei === "H" && ej === "H") continue;
-      const lim = ((RCOV[ei] ?? 1.5) + (RCOV[ej] ?? 1.5)) * (isMetal(ei) || isMetal(ej) ? 1.25 : 1.2);
+      const { bond, contact } = limits(ei, ej);
       const dx = P[i][0] - P[j][0], dy = P[i][1] - P[j][1], dz = P[i][2] - P[j][2];
       const d2 = dx * dx + dy * dy + dz * dz;
-      if (d2 < lim * lim && d2 > 0.16) bonds.push([i, j]);
+      if (d2 < contact * contact && d2 > 0.16) bonds.push([i, j, d2 >= bond * bond]);
     }
   }
   // 炭素にだけついた H は隠す（N–H・O–H・金属ヒドリドは残す）
   const hide = new Set<number>();
   if (!showH) {
     const nb: number[][] = atoms.map(() => []);
-    for (const [i, j] of bonds) { nb[i].push(j); nb[j].push(i); }
+    for (const [i, j, weak] of bonds) if (!weak) { nb[i].push(j); nb[j].push(i); }
     atoms.forEach((a, i) => { if (a[0] === "H" && nb[i].length > 0 && nb[i].every((j) => atoms[j][0] === "C")) hide.add(i); });
   }
 
@@ -145,7 +139,7 @@ export function project(atoms: Atom[], view: View = {}, showH = false): Projecte
     pts.push({ el: atoms[i][0], x, y, z, i });
   });
   const idx = new Map(pts.map((p, k) => [p.i, k]));
-  const vb = bonds.filter(([i, j]) => idx.has(i) && idx.has(j)).map(([i, j]) => [idx.get(i)!, idx.get(j)!] as [number, number]);
+  const vb = bonds.filter(([i, j]) => idx.has(i) && idx.has(j)).map(([i, j, w]) => [idx.get(i)!, idx.get(j)!, w] as [number, number, boolean]);
   const pad = (p: { el: string }) => atomRadius(p.el);
   return {
     pts, bonds: vb,
