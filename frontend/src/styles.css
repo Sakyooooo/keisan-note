@@ -227,3 +227,23 @@ td.num, th.num { text-align: right; }
 @keyframes kn-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .viewer-busy svg.spin { animation-duration: 3s; } }
 .viewer-err { color: #b42318; padding: 0 16px; text-align: center; }
+
+/* 3D 表示の測定 */
+.measure { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; margin-top: 6px; min-height: 26px; }
+.measure-item { background: #FFF8E1; border: 1px solid #F5C66B; border-radius: 6px; padding: 2px 8px; font-size: 13px; }
+.measure-kind { color: #8A5A00; font-size: 11px; }
+.measure-clear { height: 26px; font-size: 12px; }
+
+/* 結合長の表 */
+.bonds .bond-table { width: 100%; border-collapse: collapse; margin: 4px 0 10px; font-size: 13px; }
+.bonds .bond-table caption { text-align: left; padding: 2px 0; }
+.bonds .bond-table th { text-align: left; font-weight: 600; font-size: 12px; color: var(--muted, #667); border-bottom: 1px solid #DDE1E6; padding: 2px 6px; }
+.bonds .bond-table td { padding: 2px 6px; border-bottom: 1px solid #F0F2F4; }
+.bonds .bond-table td.num { text-align: right; }
+.bonds .bond-table tr { cursor: pointer; }
+.bonds .bond-table tr:hover td { background: #F3F6F9; }
+.bonds .bond-table tr.weak td { color: #8A93A0; }
+.bonds .bond-table tr.sel td { background: #FFF3BF; }
+.bonds .bond-all summary { cursor: pointer; font-size: 13px; margin: 4px 0; }
+.bonds .bond-filter { display: flex; gap: 10px; align-items: center; margin: 6px 0; }
+.bonds .bond-filter input[type="search"] { flex: 1; min-width: 0; height: 28px; }

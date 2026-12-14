@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, CalcDetail, Group } from "../api";
 import { bytes, charge, duration, EDGE_LABEL, gaussianDate, hartree, jobKind, minus, MULT, prettyBasis, STATUS, statusLabel } from "../format";
+import BondTable from "./BondTable";
 import FchkPanel from "./FchkPanel";
 import OptChart from "./OptChart";
 import Viewer3D from "./Viewer3D";
@@ -18,6 +19,7 @@ export default function DetailPanel({ calcId, groups, onSelect, onChanged }: Pro
   const [memo, setMemo] = useState("");
   const [saved, setSaved] = useState<string | null>(null);
   const [moveTo, setMoveTo] = useState("");
+  const [picks, setPicks] = useState<number[]>([]);
 
   useEffect(() => {
     let alive = true;
@@ -27,6 +29,7 @@ export default function DetailPanel({ calcId, groups, onSelect, onChanged }: Pro
       .then((x) => {
         if (!alive) return;
         setD(x);
+        setPicks([]);
         setMemo(x.memo || "");
         setSaved(null);
       })
@@ -87,7 +90,7 @@ export default function DetailPanel({ calcId, groups, onSelect, onChanged }: Pro
         {fin && <span className="muted small">{fin} 終了</span>}
       </div>
 
-      <Viewer3D atoms={d.structure} cubes={d.cubes} source={d.structure_source} title={d.display_name}
+      <Viewer3D atoms={d.structure} cubes={d.cubes} source={d.structure_source} title={d.display_name} picks={picks} onPicks={setPicks}
         fchk={(() => { const f = d.files.find((x: { role: string }) => x.role === "fchk"); return f ? { file_id: f.id, size: f.size, name: f.name } : null; })()} />
 
       <section className="pad">
@@ -95,6 +98,8 @@ export default function DetailPanel({ calcId, groups, onSelect, onChanged }: Pro
         <p className="summary">{d.summary}</p>
         {d.detail?.input_note && <p className="muted small">{d.detail.input_note}</p>}
       </section>
+
+      {d.structure && d.structure.length > 1 && <BondTable atoms={d.structure} picks={picks} onPick={setPicks} />}
 
       {d.status_hint && d.status !== "normal" && (
         <div className={`note ${d.status === "error" ? "note-err" : "note-warn"}`}>

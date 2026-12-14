@@ -3,6 +3,7 @@ import * as $3Dmol from "3dmol";
 import { api, Atom } from "../api";
 import { Fchk, moName } from "../orbital/fchk";
 import { loadFchk, orbitalCube } from "../orbital/compute";
+import { angle, atomName, dihedral, dist } from "./geom";
 
 type Cube = { file_id: number; label: string; short?: string; spin?: string | null; somo?: boolean; size: number };
 
@@ -63,7 +64,41 @@ function ProgressRing({ text, p }: { text: string; p: number | null }) {
   );
 }
 
-export default function Viewer3D({ atoms, cubes, source, fchk, title }: { atoms: Atom[] | null; cubes: Cube[]; source: string | null; fchk?: FchkRef | null; title?: string }) {
+/** 選んだ原子（Gaussian の番号 − 1）から、距離・角度・二面角の一覧を作る */
+export function measurements(atoms: Atom[], picks: number[]) {
+  const n = (i: number) => atomName(atoms, i);
+  const out: { kind: string; label: string; value: string }[] = [];
+  const A = picks.map((i) => atoms[i]);
+  for (let k = 0; k + 1 < picks.length; k++)
+    out.push({ kind: "距離", label: `${n(picks[k])}–${n(picks[k + 1])}`, value: `${dist(A[k], A[k + 1]).toFixed(3)} Å` });
+  if (picks.length === 3 || picks.length === 4) {
+    for (let k = 0; k + 2 < picks.length; k++)
+      out.push({ kind: "角度", label: `${n(picks[k])}–${n(picks[k + 1])}–${n(picks[k + 2])}`, value: `${angle(A[k], A[k + 1], A[k + 2]).toFixed(1)}°` });
+  }
+  if (picks.length === 4)
+    out.push({ kind: "二面角", label: picks.map(n).join("–"), value: `${dihedral(A[0], A[1], A[2], A[3]).toFixed(1)}°` });
+  if (picks.length === 3)
+    out.push({ kind: "距離", label: `${n(picks[0])}–${n(picks[2])}`, value: `${dist(A[0], A[2]).toFixed(3)} Å` });
+  return out;
+}
+
+const PICK_COLORS = ["#F59F00", "#E8590C", "#C2255C", "#7048E8"];
+
+export default function Viewer3D({ atoms, cubes, source, fchk, title, picks: picksIn, onPicks }: {
+  atoms: Atom[] | null; cubes: Cube[]; source: string | null; fchk?: FchkRef | null; title?: string;
+  /** 測定のために選んだ原子（atoms の添字）。渡さなければ中で持つ */
+  picks?: number[]; onPicks?: (p: number[]) => void;
+}) {
+  const [picksOwn, setPicksOwn] = useState<number[]>([]);
+  const picks = picksIn ?? picksOwn;
+  const setPicks = (p: number[]) => (onPicks ? onPicks(p) : setPicksOwn(p));
+  const picksRef = useRef(picks);
+  picksRef.current = picks;
+  const setPicksRef = useRef(setPicks);
+  setPicksRef.current = setPicks;
+  // 描き直し（v.clear）が終わった回数。測定の印はこのあとに載せ直す
+  const [drawn, setDrawn] = useState(0);
+  const overlay = useRef<{ shapes: any[]; labels: any[] }>({ shapes: [], labels: [] });
   const box = useRef<HTMLDivElement>(null);
   const viewer = useRef<any>(null);
   const [mode, setMode] = useState<string>("structure");
@@ -93,6 +128,8 @@ export default function Viewer3D({ atoms, cubes, source, fchk, title }: { atoms:
 
   useEffect(() => {
     setMode("structure");
+    if (!picksIn) setPicksOwn([]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [atoms]);
 
   useEffect(() => {
@@ -107,7 +144,32 @@ export default function Viewer3D({ atoms, cubes, source, fchk, title }: { atoms:
     }
     const v = viewer.current;
     let cancelled = false;
+    // 3D の原子の並び（Bq を除いたもの）→ atoms の添字
+    const real = (atoms || []).map((_, i) => i).filter((i) => atoms![i].el !== "Bq");
+    const makeClickable = (m: any, v: any) => {
+      if (!atoms) return;
+      m.setClickable({}, true, (a: any) => {
+        const i = real[a.index];
+        if (i === undefined) return;
+        const cur = picksRef.current;
+        // 同じ原子をもう一度押すと外す。5 個目は新しく選び直す
+        const next = cur.includes(i) ? cur.filter((x) => x !== i) : cur.length >= 4 ? [i] : [...cur, i];
+        setPicksRef.current(next);
+      });
+      let hover: any = null;
+      m.setHoverable({}, true, (a: any) => {
+        const i = real[a.index];
+        if (i === undefined || hover) return;
+        hover = v.addLabel(atomName(atoms, i), { position: { x: a.x, y: a.y, z: a.z }, fontSize: 12, fontColor: "#111",
+          backgroundColor: "#FFFFFF", backgroundOpacity: 0.85, borderThickness: 0, inFront: true });
+        v.render();
+      }, () => {
+        if (hover) { v.removeLabel(hover); hover = null; v.render(); }
+      });
+      v.setHoverDuration?.(80);
+    };
     const draw = async () => {
+      overlay.current = { shapes: [], labels: [] };
       v.clear();
       if (mode === "structure") {
         if (!atoms || atoms.length === 0) {
@@ -116,6 +178,7 @@ export default function Viewer3D({ atoms, cubes, source, fchk, title }: { atoms:
         }
         const m = v.addModel(toXyz(atoms), "xyz");
         m.setStyle({}, STYLE);
+        makeClickable(m, v);
         atoms
           .filter((a) => a.el === "Bq")
           .forEach((a, i) => {
@@ -145,6 +208,7 @@ export default function Viewer3D({ atoms, cubes, source, fchk, title }: { atoms:
         if (cancelled) return;
         const m = v.addModel(data, "cube");
         m.setStyle({}, STYLE);
+        makeClickable(m, v);
         v.addVolumetricData(data, "cube", { isoval: 0.02, color: "#2563EB", opacity: 0.8 });
         v.addVolumetricData(data, "cube", { isoval: -0.02, color: "#DC2626", opacity: 0.8 });
       }
@@ -159,6 +223,7 @@ export default function Viewer3D({ atoms, cubes, source, fchk, title }: { atoms:
       v.zoomTo();
       v.render();
       setBusy(null);
+      setDrawn((x) => x + 1);
     };
     setViewErr(null);
     draw().catch((e) => {
@@ -171,6 +236,32 @@ export default function Viewer3D({ atoms, cubes, source, fchk, title }: { atoms:
     };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [atoms, mode, labels, cubes, glError, fchk?.file_id, fchk?.size, title]);
+
+  // 測定の印（選んだ原子の球・点線・値）。視点は動かさずに載せ替える
+  useEffect(() => {
+    const v = viewer.current;
+    if (!v || !atoms) return;
+    for (const sh of overlay.current.shapes) v.removeShape(sh);
+    for (const lb of overlay.current.labels) v.removeLabel(lb);
+    overlay.current = { shapes: [], labels: [] };
+    const P = picks.filter((i) => atoms[i]).map((i) => atoms[i]);
+    P.forEach((a, k) => {
+      overlay.current.shapes.push(v.addSphere({ center: { x: a.x, y: a.y, z: a.z }, radius: 0.42, color: PICK_COLORS[k], opacity: 0.55 }));
+      overlay.current.labels.push(v.addLabel(`${k + 1}: ${atomName(atoms, picks[k])}`, {
+        position: { x: a.x, y: a.y, z: a.z }, fontSize: 12, fontColor: "#FFFFFF", backgroundColor: PICK_COLORS[k],
+        backgroundOpacity: 0.9, borderThickness: 0, inFront: true, alignment: "bottomLeft" }));
+    });
+    for (let k = 0; k + 1 < P.length; k++) {
+      const a = P[k], b = P[k + 1];
+      overlay.current.shapes.push(v.addCylinder({ start: { x: a.x, y: a.y, z: a.z }, end: { x: b.x, y: b.y, z: b.z },
+        radius: 0.05, color: "#F59F00", dashed: true, fromCap: 1, toCap: 1 }));
+      overlay.current.labels.push(v.addLabel(`${dist(a, b).toFixed(3)} Å`, {
+        position: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, z: (a.z + b.z) / 2 }, fontSize: 13, fontColor: "#111",
+        backgroundColor: "#FFF3BF", backgroundOpacity: 0.95, borderThickness: 1, borderColor: "#F59F00", inFront: true }));
+    }
+    v.render();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [picks.join(","), drawn]);
 
   // 最大化：大きさが変わったら描き直す・Esc で戻る
   useEffect(() => {
@@ -232,6 +323,21 @@ export default function Viewer3D({ atoms, cubes, source, fchk, title }: { atoms:
           {full ? "元に戻す（Esc）" : "⛶ 最大化"}
         </button>
       </div>
+      {atoms && atoms.length > 0 && (
+        <div className="measure" aria-live="polite">
+          {picks.length === 0 ? (
+            <span className="muted small">原子をクリックすると、2 個で距離、3 個で角度、4 個で二面角が出ます（もう一度クリックで外す）</span>
+          ) : (
+            <>
+              {measurements(atoms, picks).map((m, k) => (
+                <span key={k} className="measure-item"><span className="measure-kind">{m.kind}</span> <span className="mono">{m.label}</span> <b className="mono">{m.value}</b></span>
+              ))}
+              {picks.length === 1 && <span className="measure-item"><span className="mono">{atomName(atoms, picks[0])}</span> <span className="muted small">を選択中。もう 1 つ選ぶと距離が出ます</span></span>}
+              <button type="button" className="measure-clear" onClick={() => setPicks([])}>選択を消す</button>
+            </>
+          )}
+        </div>
+      )}
     </div>
   );
 }
