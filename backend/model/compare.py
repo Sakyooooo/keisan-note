@@ -101,11 +101,34 @@ def std_state_corr(t: float = 298.15) -> float:
     return R_KCAL * t * math.log(R_LATM * t)
 
 
+# これより小さい虚振動（cm⁻¹）は、やわらかい部分（メチル・アリールの回転など）の数値の揺れとして数えない
+SMALL_IMAG = 50.0
+
+
+def count_imag(conn, rows) -> None:
+    """虚振動の本数を、SMALL_IMAG より小さいものを除いて数え直す（n_imag を置き換え、元の値は n_imag_all に残す）。"""
+    imag: dict[int, list[float]] = {}
+    try:
+        for cid, f in conn.execute("SELECT calc_id, freq FROM frequencies WHERE freq < 0"):
+            imag.setdefault(cid, []).append(f)
+    except Exception:
+        return
+    for r in rows:
+        r["n_imag_all"] = r["n_imag"]
+        r["small_imag"] = []
+        fs = imag.get(r["id"])
+        if r["n_imag"] and fs:
+            r["small_imag"] = sorted(f for f in fs if abs(f) < SMALL_IMAG)
+            r["n_imag"] = sum(1 for f in fs if abs(f) >= SMALL_IMAG)
+
+
 def _calc_rows(conn, keys) -> dict:
     if not keys:
         return {}
     q = ",".join("?" * len(keys))
-    return {r["key"]: r for r in conn.execute(f"SELECT * FROM calculations WHERE key IN ({q})", list(keys))}
+    rows = {r["key"]: dict(r) for r in conn.execute(f"SELECT * FROM calculations WHERE key IN ({q})", list(keys))}
+    count_imag(conn, list(rows.values()))
+    return rows
 
 
 # ---------- 図の保存 ----------
@@ -356,6 +379,10 @@ def checks(conn, states, rows: dict, qty: str, notes: list[str]) -> list[dict]:
                 ts_imag.append(f"{r['display_name']}（{r['lowest_freq']:.0f} cm⁻¹）" if r["lowest_freq"] else r["display_name"])
             elif n > 1:
                 bad_imag.append(f"{r['display_name']}（{n} 本）")
+    small = sorted({f"{r['display_name']}（{', '.join(f'{f:.0f}' for f in r['small_imag'])} cm⁻¹）"
+                    for s in states for it in s["items"] if (r := rows.get(it["key"])) is not None and r.get("small_imag")})
+    if small:
+        add(True, "小さい虚振動", f"{SMALL_IMAG:.0f} cm⁻¹ 未満は数えていない：" + "、".join(small))
     if bad_imag:
         add(False, "虚振動", "2 本以上ある：" + "、".join(bad_imag))
     elif nofreq and qty != "E":
