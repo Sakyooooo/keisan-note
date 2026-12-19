@@ -133,3 +133,77 @@ def test_log_electron_counts(tmp_path):
                  encoding="utf-8")
     r = parse_log(p)
     assert (r["n_alpha"], r["n_beta"], r["n_mo"]) == (338, 336, 2182)
+
+
+# ---- エネルギー図の自動作成（合成した小さな錯体で） ----
+
+def _frag(kind, x0):
+    """x0 だけずらした小さな配位子・基質の原子（結合は水素以外の原子どうしだけ判定に使う）"""
+    me = lambda x: [("C", x, 0, 0), ("H", x + 0.36, 1.03, 0), ("H", x + 0.36, -0.51, 0.89), ("H", x + 0.36, -0.51, -0.89)]
+    if kind == "NMe":
+        return [("N", x0, 0, 0)] + me(x0 + 1.47)
+    if kind == "NH":
+        return [("N", x0, 0, 0), ("H", x0 + 1.01, 0, 0)]
+    if kind == "PH3":
+        return [("P", x0, 0, 0), ("H", x0 + 1.42, 0, 0), ("H", x0 - 0.47, 1.34, 0), ("H", x0 - 0.47, -0.67, 1.16)]
+    if kind == "C2H2":
+        return [("H", x0 - 1.06, 0, 0), ("C", x0, 0, 0), ("C", x0 + 1.20, 0, 0), ("H", x0 + 2.26, 0, 0)]
+    if kind == "C3H4":
+        return [("H", x0 - 1.06, 0, 0), ("C", x0, 0, 0), ("C", x0 + 1.20, 0, 0)] + me(x0 + 2.66)
+    raise ValueError(kind)
+
+
+def _mol(*frags, metal=True):
+    atoms = [("W", 0.0, 0.0, 0.0)] if metal else []
+    for i, f in enumerate(frags):
+        atoms += [(e, x, y + 4.0 * (i + 1) * (1 if metal else 0), z) for e, x, y, z in _frag(f, 0.0)]
+    return atoms
+
+
+def _insert(conn, name, atoms, g, ts=False, folder="Model"):
+    import json
+    from collections import Counter
+    from backend.model.compare import _formula_str
+    formula = _formula_str(Counter(a[0] for a in atoms))
+    sj = json.dumps([{"el": e, "x": x, "y": y, "z": z} for e, x, y, z in atoms])
+    jt = json.dumps(["opt", "ts", "freq"] if ts else ["opt", "freq"])
+    conn.execute(
+        "INSERT INTO calculations(key, name, display_name, dir, job_types, method, main_basis, solvent_model, solvent,"
+        " dispersion, charge, multiplicity, status, n_atoms, formula, g, n_imag, structure_json, sort_time)"
+        " VALUES (?,?,?,?,?, 'm06l','6-31g(d)','cpcm','benzene','gd3', 0, 1, 'normal', ?, ?, ?, ?, ?, ?)",
+        (f"{folder}/{name}", name, name, folder, jt, len(atoms), formula, g, 1 if ts else 0, sj, len(name)))
+
+
+def test_auto_systems_ligand_exchange(tmp_path):
+    """A + アルキン → TS + 配位子 の反応が置換基違い・基質違いごとに分かれて見つかり、
+    組成がたまたま合うだけの組み合わせ（アルキンの入れ替え・異性体の取り違え）は出ないこと。"""
+    from backend.model import db
+    from backend.model.autodiagram import find_systems
+    conn = db.connect(tmp_path, tmp_path / "idx.sqlite")
+    _insert(conn, "A_Me", _mol("NMe", "PH3", "PH3", "PH3"), -100.0)
+    _insert(conn, "A_H", _mol("NH", "PH3", "PH3", "PH3"), -60.0)
+    # NMe + C2H2 と NH + C3H4 は同じ組成（異性体）。別の反応として分かれること
+    _insert(conn, "TS_Me_ace", _mol("NMe", "PH3", "PH3", "C2H2"), -79.94, ts=True)
+    _insert(conn, "TS_H_pro", _mol("NH", "PH3", "PH3", "C3H4"), -79.95, ts=True)
+    _insert(conn, "TS_Me_pro", _mol("NMe", "PH3", "PH3", "C3H4"), -119.94, ts=True)
+    _insert(conn, "ace", _mol("C2H2", metal=False), -20.0, folder="Small")
+    _insert(conn, "pro", _mol("C3H4", metal=False), -60.0, folder="Small")
+    _insert(conn, "PH3", _mol("PH3", metal=False), -40.0, folder="Small")
+    _insert(conn, "PH3_conf2", _mol("PH3", metal=False)[::-1], -40.01, folder="Small")  # 配座違い：G の低い方を使う
+    conn.commit()
+    systems = find_systems(conn)
+    got = {frozenset(s["label"] for s in sy["spec"]["states"]) for sy in systems}
+    want = {
+        frozenset({"A_Me + ace", "TS_Me_ace + PH3_conf2"}),
+        frozenset({"A_H + pro", "TS_H_pro + PH3_conf2"}),
+        frozenset({"A_Me + pro", "TS_Me_pro + PH3_conf2"}),
+    }
+    assert want <= got, got
+    for sy in systems:
+        labels = [s["label"] for s in sy["spec"]["states"]]
+        # TS どうしでアルキンを入れ替えただけの状態（TS_Me_ace + pro ＝ TS_Me_pro + ace）は反応系にしない
+        assert not all(lb.startswith("TS_") for lb in labels), labels
+        # 異性体の取り違え（A_Me + ace と A_H + pro が同じ図）がない
+        assert not ({"A_Me + ace", "A_H + pro"} <= set(labels)), labels
+        # 出発状態が基準（最初の状態）
+        assert labels[0].startswith("A_"), labels

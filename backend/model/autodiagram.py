@@ -88,6 +88,10 @@ class Slot:
     def size(self) -> int:
         return sum(self.counts.values())
 
+    @property
+    def metal(self) -> bool:
+        return any(el in _METALS for el in self.counts)
+
     def usable(self):
         return [r for r in self.calcs if _usable(r)]
 
@@ -234,6 +238,134 @@ def _dedupe(rs):
     return [r for r in rs if r in keep]
 
 
+_SIG_CACHE: dict = {}
+
+
+def _calc_sig(r):
+    """分子の「つながり方の指紋」：水素以外の各原子について（元素、結合している原子の元素の並び）を数えたもの。
+    金属との結合は数えない（配位子の付き外れ・配位の入れ替えでは変わらない）。構造がなければ None。"""
+    key = (r["id"], r.get("sort_time"))
+    if key in _SIG_CACHE:
+        return _SIG_CACHE[key]
+    a = _atoms(r)
+    out = None
+    if a is not None:
+        n = len(a)
+        nb: list[list[str]] = [[] for _ in range(n)]
+        xyz = [(x["x"], x["y"], x["z"]) for x in a]
+        els = [x["el"] for x in a]
+        for i in range(n):
+            if els[i] in _METALS:
+                continue
+            xi, yi, zi = xyz[i]
+            for j in range(i + 1, n):
+                if els[j] in _METALS:
+                    continue
+                lim = _bond_limit(els[i], els[j])
+                dx = xyz[j][0] - xi
+                if dx > lim or -dx > lim:
+                    continue
+                d2 = dx * dx + (xyz[j][1] - yi) ** 2 + (xyz[j][2] - zi) ** 2
+                if d2 < lim * lim:
+                    nb[i].append(els[j])
+                    nb[j].append(els[i])
+        out = Counter()
+        for i in range(n):
+            if els[i] == "H":
+                continue
+            out[(els[i],) if els[i] in _METALS else (els[i], tuple(sorted(nb[i])))] += 1
+    _SIG_CACHE[key] = out
+    return out
+
+
+def _sig_linked(a, b) -> bool:
+    """2つの指紋が「同じ分子（結合が少し変わっただけ）」か。結合1〜2本の生成・切断は同じとみなす。"""
+    if a is None or b is None:
+        return True
+    tot = max(sum(a.values()), sum(b.values()))
+    same = sum((a & b).values())
+    return tot == 0 or same / tot >= 0.93 or tot - same <= 2
+
+
+def _cluster(items, sig_of) -> list[list]:
+    """指紋が「同じ分子」でつながるものを1つの群にまとめる（連鎖でつながればよい）。"""
+    sigs = [sig_of(x) for x in items]
+    parent = list(range(len(items)))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+    for i in range(len(items)):
+        for j in range(i + 1, len(items)):
+            if find(i) != find(j) and _sig_linked(sigs[i], sigs[j]):
+                parent[find(i)] = find(j)
+    groups: dict[int, list] = {}
+    for i, x in enumerate(items):
+        groups.setdefault(find(i), []).append(x)
+    return list(groups.values())
+
+
+def _split_isomers(slot):
+    if len(slot.calcs) < 2:
+        return [slot]
+    groups = _cluster(slot.calcs, _calc_sig)
+    if len(groups) == 1:
+        return [slot]
+    out = []
+    for g in groups:
+        s = Slot(slot.formula, slot.charge)
+        s.calcs = g
+        out.append(s)
+    return out
+
+
+def _slot_sig(slot):
+    """枠の代表の指紋（使える安定構造 → 使える計算 → 構造のある計算の順に選ぶ）"""
+    if not hasattr(slot, "_sig"):
+        cands = slot.stable() + slot.usable() + sorted(slot.calcs, key=_rank)
+        slot._sig = next((sg for r in cands if (sg := _calc_sig(r)) is not None), None)
+    return slot._sig
+
+
+def _state_sig(state):
+    tot = Counter()
+    for x in state:
+        sg = _slot_sig(x)
+        if sg is None:
+            return None
+        tot += sg
+    return tot
+
+
+def _is_ts_calc(r) -> bool:
+    return "ts" in _jt(r) or r["n_imag"] == 1
+
+
+def _stable_cand(r) -> bool:
+    """安定構造（またはその計算待ち）か。TS と、freq なしで終わった計算（拘束つき最適化・スキャン）は除く"""
+    if _is_ts_calc(r) or "scan" in _jt(r) or "modredundant" in (r.get("route") or "").lower():
+        return False
+    return r["status"] != "normal" or (_usable(r) and r["n_imag"] == 0)
+
+
+def _ts_slot(slot) -> bool:
+    """TS だけの枠か（freq つきの安定構造がなく、TS の計算はある）。log 待ちの freq だけの計算なども、
+    同じ枠に TS の計算があれば TS 側とみなす。"""
+    if any(_usable(r) and r["n_imag"] == 0 and _stable_cand(r) for r in slot.calcs):
+        return False
+    if any(_is_ts_calc(r) for r in slot.calcs):
+        return True
+    return not any(_stable_cand(r) for r in slot.calcs)
+
+
+def _top_dir(r) -> str:
+    """計算のある一番上のフォルダ（読み込むフォルダからの相対）"""
+    d = (r.get("dir") or "").replace("\\", "/").strip("/")
+    return d.split("/", 1)[0]
+
+
 def _total(slots) -> tuple:
     c: Counter = Counter()
     q = 0
@@ -261,7 +393,9 @@ def find_systems(conn) -> list[dict]:
         for r in rs:
             k = (r["formula"], r["charge"] or 0)
             slots.setdefault(k, Slot(*k)).calcs.append(r)
-        sl = list(slots.values())
+        # 組成が同じでも別の分子（異性体。例：置換基 R1 の錯体＋基質 S1 由来の TS と、R2 の錯体＋S2 由来の TS）は
+        # 別の枠に分ける。前駆錯体・TS・生成物は結合が少し変わるだけなので同じ枠に残る。
+        sl = [sub for s0 in slots.values() for sub in _split_isomers(s0)]
         # 使える計算か、取ってくれば使えそうな計算がある枠だけ
         sl = [s for s in sl if s.calcs]
         if len(sl) < 2:
@@ -281,12 +415,31 @@ def find_systems(conn) -> list[dict]:
             if len(states) < 2:
                 continue
             # 状態どうしで共通の化学種を除くと同じになる＝実質1つの関係、は残す（解離など）
-            cands.append((tot, states))
+            # 組成が合っていても、別の分子どうしの状態（異性体の取り違え）は別の反応系に分ける
+            for group in _cluster(states, _state_sig):
+                if len(group) >= 2:
+                    cands.append((tot, group))
+        # 錯体（金属を含む化学種）は、いちばん大きい枠と同じ一番上のフォルダにある計算だけを使う。
+        # 別の系（例：アリール基違いの錯体）の錯体と小さい分子の組成がたまたま合っただけの状態を除く。
+        # 配位子や基質（金属を含まない分子）はどのフォルダの計算でもよい。
+        def same_home(st):
+            big = max({id(x): x for state in st for x in state}.values(), key=lambda x: x.size)
+            home = {_top_dir(r) for r in big.calcs}
+            return [state for state in st
+                    if all(not x.metal or any(_top_dir(r) in home for r in x.calcs) for x in state)]
+        cands = [(t, st2) for t, st in cands if len(st2 := same_home(st)) >= 2]
         # 各状態の「大きい化学種」（錯体など）は1つだけ。錯体どうしをまたぐ組み合わせは除く
         def one_big(st):
             mx = max(x.size for state in st for x in state)
             return all(sum(1 for x in state if x.size >= 0.5 * mx) == 1 for state in st)
         cands = [(t, st) for t, st in cands if one_big(st)]
+        # 金属錯体の反応系では、どれか1つの状態は錯体（金属を含む化学種）が1つだけ（＝その錯体から始まる）。
+        # どの状態にも錯体が2つ以上ある組み合わせは、別々の錯体どうしで配位子を入れ替えただけ
+        # （例：置換基違いの錯体どうしで A_1 + TS_2 ＝ A_2 + TS_1）なので反応系にしない。
+        def one_complex_somewhere(st):
+            n = [sum(1 for x in state if x.metal) for state in st]
+            return max(n) == 0 or min(n) == 1
+        cands = [(t, st) for t, st in cands if one_complex_somewhere(st)]
         # すべての状態に共通の化学種がある（ただの見物人を足しただけ）ものは除く
         cands = [(t, st) for t, st in cands
                  if not set.intersection(*[{id(x) for x in state} for state in st])]
@@ -295,15 +448,32 @@ def find_systems(conn) -> list[dict]:
             c = Counter(dict(t[0]))
             c["__q"] = t[1] + 1000
             return c
-        tots = [vec(t) for t, _ in cands]
-        def is_sum(t):
+        # 組成が足し算になっているだけでなく、どの状態も2つの反応系の状態を合わせたものになっているときだけ。
+        # （例：大きい錯体の反応が、小さい錯体2つの反応の組成の和とたまたま一致することがあるが、別物）
+        sig = lambda st: tuple(sorted(id(x) for x in st))
+        tots = [(vec(t), {sig(x) for x in st}) for t, st in cands]
+        def is_sum(t, st):
             v = vec(t)
-            for a in tots:
-                for b in tots:
-                    if a + b - Counter({"__q": 1000}) == v:
+            for a, sa in tots:
+                for b, sb in tots:
+                    if a + b - Counter({"__q": 1000}) != v:
+                        continue
+                    if all(any(tuple(sorted(x + y)) == sig(state) for x in sa for y in sb) for state in st):
                         return True
             return False
-        cands = [(t, st) for t, st in cands if not is_sum(t)]
+        cands = [(t, st) for t, st in cands if not is_sum(t, st)]
+        # どの状態にも化学種が MAX_SPECIES 個ある組み合わせは、ほとんどが「見物人」を入れ替えただけ
+        # （例：TS1 + 基質2 ＝ TS2 + 基質1 にさらに分子を足したもの）。本物の反応系には
+        # 錯体＋基質（2つ）や付加体（1つ）の状態があるので、それがないものは除く。
+        cands = [(t, st) for t, st in cands if min(len(state) for state in st) < MAX_SPECIES]
+        # 錯体が TS しかない組み合わせ（安定構造の錯体が1つもない）も、TS どうしで配位子を入れ替えただけ
+        def has_stable_core(st):
+            for state in st:
+                for x in state:
+                    if (x.metal or not any(y.metal for y in state)) and not _ts_slot(x):
+                        return True
+            return False
+        cands = [(t, st) for t, st in cands if has_stable_core(st)]
         # 他の反応系に「同じ化学種を足しただけ」で含まれるものは除く（大きい方を残す）
         keep = []
         for tot, states in cands:
@@ -330,15 +500,19 @@ def find_systems(conn) -> list[dict]:
 
 
 def _describe(conn, tot, states, cls_rows, all_rows) -> dict | None:
-    # いちばん原子の多い枠＝付加体（前駆錯体・TS・生成物）の枠
-    big = max({id(s): s for st in states for s in st}.values(), key=lambda s: s.size)
+    # TS の計算がある枠のうち、いちばん原子の多い枠＝付加体（前駆錯体・TS・生成物）の枠。
+    # 配位子の入れ替え（A + 基質 → TS + 配位子）では出発錯体と TS の原子数が同じになることがあるので、
+    # 大きさだけでなく TS があるかどうかを先に見る。
+    big = max({id(s): s for st in states for s in st}.values(),
+              key=lambda s: (any(_is_ts_calc(r) for r in s.calcs), s.size))
     with_big = [st for st in states if big in st]
     without = [st for st in states if big not in st]
     if not without or not with_big:
         # 片側しかない（ただの異性体どうし等）は反応系として扱わない
         if not (len(with_big) >= 1 and len(without) >= 1):
             return None
-    without.sort(key=lambda st: (len(st), -max(s.size for s in st)))
+    # 基準（ΔG = 0）は、いちばん大きい錯体を含む状態（出発錯体＋基質）。同じなら化学種の少ない方
+    without.sort(key=lambda st: (-max(s.size for s in st), len(st)))
 
     # 付加体の枠を、前駆錯体・TS・生成物に展開
     def name_of(r):
@@ -387,9 +561,10 @@ def _describe(conn, tot, states, cls_rows, all_rows) -> dict | None:
     seen_missing = set()
 
     def pick(slot):
+        # 同じ組成の計算が複数（スピン多重度違い・配座違いなど）あれば、G がいちばん低いもの
         u = slot.stable() or slot.usable()
         if u:
-            return u[0], None
+            return min(u, key=lambda r: r["g"]), None
         b = slot.best()
         return b, _problem(b) if b is not None else "計算がない"
 
@@ -432,7 +607,8 @@ def _describe(conn, tot, states, cls_rows, all_rows) -> dict | None:
         ready_states += ok
 
     if not ts:
-        cand = [r for r in big.calcs if "ts" in _jt(r)]
+        # TS の計算と、TS の構造で振動だけ計算し直すもの（freq だけの計算）
+        cand = [r for r in big.calcs if "ts" in _jt(r) or ("freq" in _jt(r) and "opt" not in _jt(r))]
         scans = [r for r in big.calcs if "scan" in _jt(r)]
         if cand:
             r = sorted(cand, key=_rank)[0]
