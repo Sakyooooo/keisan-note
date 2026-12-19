@@ -617,13 +617,25 @@ def _describe(conn, tot, states, cls_rows, all_rows) -> dict | None:
     # 錯体を含まない側の状態（出発錯体＋基質、配位子が外れた錯体、錯体が2つに分かれた状態など）のうち、
     # つながり方が出発状態より付加体の最後（生成物）に近いものは、図の最後に置く。
     # 例：生成物から W の部分が外れた状態は、出発錯体＋基質と組成が同じでも、反応の終わり。
+    def big_state_sig(i):
+        r_, _, others_ = big_states[i]
+        sg = _calc_sig(r_)
+        for x in others_:
+            xs = _slot_sig(x)
+            sg = None if sg is None or xs is None else sg + xs
+        return sg
+
     after_without = []
+    if big_states and big_states[0][1] != "none" and len(without) > 1:
+        # 基準は、付加体の最初（前駆錯体など）とつながり方がいちばん近い状態。同じなら大きい錯体を含む方
+        head_sig = big_state_sig(0)
+        if head_sig is not None:
+            def near_head(st):
+                sg = _state_sig(st)
+                return -_sig_sim(sg, head_sig) if sg is not None else 0.0
+            without.sort(key=lambda st: (round(near_head(st), 6), -max(s.size for s in st), len(st)))
     if big_states and big_states[-1][1] != "none" and len(without) > 1:
-        last_r, _, last_others = big_states[-1]
-        last_sig = _calc_sig(last_r)
-        for x in last_others:
-            sg = _slot_sig(x)
-            last_sig = None if last_sig is None or sg is None else last_sig + sg
+        last_sig = big_state_sig(-1)
         first_sig = _state_sig(without[0])
         if last_sig is not None and first_sig is not None:
             for st in without[1:]:
