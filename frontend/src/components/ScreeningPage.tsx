@@ -1,0 +1,30 @@
+import { useEffect, useState } from "react";
+import { api, AutoSystem } from "../api";
+import ScreeningTables from "./ScreeningTable";
+
+/** スクリーニング（出発状態 → TS の1段だけの反応）の一覧。フォルダごとに1つの表。 */
+export default function ScreeningPage({ onOpenCalc, onDiagram }: {
+  onOpenCalc: (id: number) => void;
+  onDiagram: (s: AutoSystem) => void;
+}) {
+  const [auto, setAuto] = useState<AutoSystem[] | null>(null);
+  useEffect(() => {
+    api.auto().then(setAuto);
+  }, []);
+  if (auto === null) return <p className="pad muted">読み込み中…</p>;
+  const n = auto.filter((a) => a.screen).length;
+  return (
+    <div className="screen-page">
+      {n === 0 ? (
+        <section className="card">
+          <p className="pad muted">
+            出発状態（錯体＋基質）から TS へ1段だけの反応はまだ見つかっていません。
+            同じ条件で、出発錯体・基質・TS・出ていく分子がそろうと、ここに ΔG‡ の表が出ます。
+          </p>
+        </section>
+      ) : (
+        <ScreeningTables systems={auto} onOpenCalc={onOpenCalc} onDiagram={onDiagram} />
+      )}
+    </div>
+  );
+}

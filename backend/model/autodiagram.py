@@ -244,7 +244,7 @@ _SIG_CACHE: dict = {}
 def _calc_sig(r):
     """分子の「つながり方の指紋」：水素以外の各原子について（元素、結合している原子の元素の並び）を数えたもの。
     金属との結合は数えない（配位子の付き外れ・配位の入れ替えでは変わらない）。構造がなければ None。"""
-    key = (r["id"], r.get("sort_time"))
+    key = (r.get("key"), hash(r.get("structure_json") or ""))  # 索引を作り直しても構造が同じなら同じ指紋
     if key in _SIG_CACHE:
         return _SIG_CACHE[key]
     a = _atoms(r)
@@ -276,6 +276,11 @@ def _calc_sig(r):
             out[(els[i],) if els[i] in _METALS else (els[i], tuple(sorted(nb[i])))] += 1
     _SIG_CACHE[key] = out
     return out
+
+
+def _sig_sim(a, b) -> float:
+    tot = max(sum(a.values()), sum(b.values()))
+    return sum((a & b).values()) / tot if tot else 1.0
 
 
 def _sig_linked(a, b) -> bool:
@@ -609,7 +614,28 @@ def _describe(conn, tot, states, cls_rows, all_rows) -> dict | None:
             txt += f"。条件の違う {alt} はある"
         add_missing(txt)
 
-    for st in without:
+    # 錯体を含まない側の状態（出発錯体＋基質、配位子が外れた錯体、錯体が2つに分かれた状態など）のうち、
+    # つながり方が出発状態より付加体の最後（生成物）に近いものは、図の最後に置く。
+    # 例：生成物から W の部分が外れた状態は、出発錯体＋基質と組成が同じでも、反応の終わり。
+    after_without = []
+    if big_states and big_states[-1][1] != "none" and len(without) > 1:
+        last_r, _, last_others = big_states[-1]
+        last_sig = _calc_sig(last_r)
+        for x in last_others:
+            sg = _slot_sig(x)
+            last_sig = None if last_sig is None or sg is None else last_sig + sg
+        first_sig = _state_sig(without[0])
+        if last_sig is not None and first_sig is not None:
+            for st in without[1:]:
+                sg = _state_sig(st)
+                if sg is not None and _sig_sim(sg, last_sig) > _sig_sim(sg, first_sig):
+                    after_without.append(st)
+    # 外れていく順（化学種の多い状態 → 配位子が付き直した状態）
+    after_without.sort(key=lambda st: -len(st))
+    without = [st for st in without if st not in after_without]
+
+    def add_plain_state(st):
+        nonlocal ready_states
         keys, names, ok = [], [], True
         for s in sorted(st, key=lambda s: -s.size):
             r, prob = pick(s)
@@ -620,6 +646,9 @@ def _describe(conn, tot, states, cls_rows, all_rows) -> dict | None:
                 slot_problem(s, r, prob)
         spec_states.append({"label": label_for(names), "calcs": keys})
         ready_states += ok
+
+    for st in without:
+        add_plain_state(st)
     for r, kind, others in big_states:
         keys, names, ok = [r["key"]], [name_of(r)], True
         if kind == "none":
@@ -634,6 +663,8 @@ def _describe(conn, tot, states, cls_rows, all_rows) -> dict | None:
                 slot_problem(s, o, prob)
         spec_states.append({"label": label_for(names), "calcs": keys})
         ready_states += ok
+    for st in after_without:
+        add_plain_state(st)
 
     if not ts:
         # TS の計算と、TS の構造で振動だけ計算し直すもの（freq だけの計算）

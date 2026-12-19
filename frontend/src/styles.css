@@ -129,7 +129,9 @@ td.num, th.num { text-align: right; }
 .todo td { white-space: normal; vertical-align: top; }
 /* スクリーニングの一覧表（比較画面の上、全幅） */
 .screen-card { flex: 1 1 100%; min-width: 0; }
-.screen-table td { vertical-align: middle; }
+.screen-table td { vertical-align: middle; white-space: normal; }
+.screen-table td.num, .screen-table td.mono { white-space: nowrap; }
+.screen-table .warn-text { white-space: normal; max-width: 34em; }
 .screen-table tr.best td { background: var(--ok-bg); }
 .screen-table tr.pending td { color: var(--muted, #888); }
 .screen-table .bar-col { width: 22%; min-width: 120px; }
@@ -256,3 +258,4 @@ td.num, th.num { text-align: right; }
 .bonds .bond-all summary { cursor: pointer; font-size: 13px; margin: 4px 0; }
 .bonds .bond-filter { display: flex; gap: 10px; align-items: center; margin: 6px 0; }
 .bonds .bond-filter input[type="search"] { flex: 1; min-width: 0; height: 28px; }
+.screen-page { display: flex; flex-direction: column; gap: 14px; }
