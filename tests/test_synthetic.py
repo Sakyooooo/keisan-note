@@ -207,3 +207,25 @@ def test_auto_systems_ligand_exchange(tmp_path):
         assert not ({"A_Me + ace", "A_H + pro"} <= set(labels)), labels
         # 出発状態が基準（最初の状態）
         assert labels[0].startswith("A_"), labels
+
+
+def test_screening_rows(tmp_path):
+    """出発状態 → TS だけの反応は screen の印がつき、TS ごとに ΔG‡ の行になること。"""
+    from backend.model import db
+    from backend.model.autodiagram import find_systems, screening_rows
+    conn = db.connect(tmp_path, tmp_path / "idx.sqlite")
+    _insert(conn, "A_Me", _mol("NMe", "PH3", "PH3", "PH3"), -100.0)
+    _insert(conn, "TS_Me_ace", _mol("NMe", "PH3", "PH3", "C2H2"), -79.95, ts=True)
+    flip = _mol("NMe", "C2H2", "PH3", "PH3")  # 基質の位置が違う TS（同じ構造の再計算ではない）
+    _insert(conn, "TS_Me_ace_flip", flip, -79.94, ts=True)
+    _insert(conn, "ace", _mol("C2H2", metal=False), -20.0, folder="Small")
+    _insert(conn, "PH3", _mol("PH3", metal=False), -40.0, folder="Small")
+    conn.commit()
+    sys_ = [s for s in find_systems(conn) if s.get("screen")]
+    assert len(sys_) == 1 and sys_[0]["screen"]["folder"] == "Model"
+    assert not any("TS の手前" in m for m in sys_[0]["missing"])
+    rows = screening_rows(conn, sys_[0])
+    assert sorted(r["ts"] for r in rows) == ["TS_Me_ace", "TS_Me_ace_flip"]
+    r = min(rows, key=lambda r: r["dG"])
+    assert r["complex"] == "A_Me" and r["substrates"] == ["ace"] and r["leaving"] == ["PH3"]
+    assert abs(r["dG"] - 0.05 * 627.5095) < 0.01  # 化学種の数は同じなので 1 M 補正は 0
