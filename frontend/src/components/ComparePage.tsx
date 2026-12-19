@@ -21,7 +21,10 @@ export default function ComparePage({ onOpenCalc, incoming, onIncomingUsed }: {
   const [res, setRes] = useState<DiagramResult | null>(null);
   const [choices, setChoices] = useState<Choice[]>([]);
   const [spin, setSpin] = useState<SpinPair[]>([]);
-  const [auto, setAuto] = useState<AutoSystem[]>([]);
+  // null は「探している途中」。探すのに数秒〜十数秒かかる（ブラウザ版は特に）ので、その間は「見つからない」と言わない
+  const [auto, setAuto] = useState<AutoSystem[] | null>(null);
+  const [autoErr, setAutoErr] = useState<string | null>(null);
+  const autoStarted = useRef(false);
   const [saved, setSaved] = useState(true);
   const svgRef = useRef<SVGSVGElement>(null);
 
@@ -38,8 +41,24 @@ export default function ComparePage({ onOpenCalc, incoming, onIncomingUsed }: {
     });
     api.choices().then(setChoices);
     api.spin().then(setSpin);
-    api.auto().then(setAuto);
+    // 自動の組み合わせ探しは重いので、図の計算が先に返ってから始める（ブラウザ版は1つずつ順に処理するため）
+    const t = setTimeout(startAuto, 3000);
+    return () => clearTimeout(t);
   }, []);
+
+  function startAuto() {
+    if (autoStarted.current) return;
+    autoStarted.current = true;
+    api.auto()
+      .then(setAuto)
+      .catch((e) => {
+        setAuto([]);
+        setAutoErr(String((e as Error)?.message || e));
+      });
+  }
+  useEffect(() => {
+    if (res) startAuto();
+  }, [res]);
 
   // 再計算
   useEffect(() => {
@@ -146,8 +165,8 @@ export default function ComparePage({ onOpenCalc, incoming, onIncomingUsed }: {
     setSaved(false);
     window.scrollTo({ top: 0 });
   };
-  const autoDiagrams = auto.filter((a) => !a.screen);
-  const nScreen = auto.length - autoDiagrams.length;
+  const autoDiagrams = (auto || []).filter((a) => !a.screen);
+  const nScreen = (auto || []).length - autoDiagrams.length;
 
   return (
     <div className="todo">
@@ -300,7 +319,9 @@ export default function ComparePage({ onOpenCalc, incoming, onIncomingUsed }: {
             <h2>自動で見つけた反応</h2>
             <span className="muted small">原子の数がそろう計算の組み合わせを探しました</span>
           </div>
-          {autoDiagrams.length === 0 && <p className="pad muted small" style={{ paddingTop: 10 }}>同じ条件で原子数がそろう組み合わせは見つかりませんでした。</p>}
+          {auto === null && <p className="pad muted small" style={{ paddingTop: 10 }}>計算の組み合わせを探しています…（計算の数が多いと十数秒かかります）</p>}
+          {autoErr && <p className="pad warn-text small" style={{ paddingTop: 10 }}>探す途中でエラーになりました：{autoErr}</p>}
+          {auto !== null && !autoErr && autoDiagrams.length === 0 && <p className="pad muted small" style={{ paddingTop: 10 }}>同じ条件で原子数がそろう組み合わせは見つかりませんでした。</p>}
           {nScreen > 0 && <p className="pad muted small" style={{ paddingTop: 10 }}>出発状態 → TS だけの反応（スクリーニング）{nScreen} 件は「スクリーニング」タブの表にまとめています。</p>}
           {autoDiagrams.map((a, i) => (
             <div className="bad" key={i}>

@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+import copy
 import itertools
 import json
 import re
@@ -409,10 +410,28 @@ def screening_rows(conn, system: dict) -> list[dict]:
     return rows
 
 
+# 直前の結果（索引の中身が変わっていなければ使い回す。比較タブとスクリーニングタブで同じものを2回探さない）
+_FS_LAST: tuple | None = None
+
+
 def find_systems(conn) -> list[dict]:
-    rows = [dict(r) for r in conn.execute("SELECT c.*, g.name AS gname FROM calculations c LEFT JOIN groups g ON g.id=c.group_id "
-                                          "WHERE c.formula IS NOT NULL AND c.formula != ''")
-            if _is_structure(r)]
+    global _FS_LAST
+    raw = conn.execute("SELECT c.*, g.name AS gname FROM calculations c LEFT JOIN groups g ON g.id=c.group_id "
+                       "WHERE c.formula IS NOT NULL AND c.formula != ''").fetchall()
+    try:
+        freqs = conn.execute("SELECT calc_id, freq FROM frequencies WHERE freq < 0 ORDER BY calc_id, freq").fetchall()
+    except Exception:
+        freqs = []
+    key = hash((tuple(tuple(r) for r in raw), tuple(tuple(f) for f in freqs)))
+    if _FS_LAST is not None and _FS_LAST[0] == key:
+        return copy.deepcopy(_FS_LAST[1])
+    systems = _find_systems(conn, raw)
+    _FS_LAST = (key, copy.deepcopy(systems))
+    return systems
+
+
+def _find_systems(conn, raw) -> list[dict]:
+    rows = [dict(r) for r in raw if _is_structure(r)]
     count_imag(conn, rows)
     all_rows = rows
     classes: dict[tuple, list] = {}
@@ -485,15 +504,29 @@ def find_systems(conn) -> list[dict]:
         # 組成が足し算になっているだけでなく、どの状態も2つの反応系の状態を合わせたものになっているときだけ。
         # （例：大きい錯体の反応が、小さい錯体2つの反応の組成の和とたまたま一致することがあるが、別物）
         sig = lambda st: tuple(sorted(id(x) for x in st))
-        tots = [(vec(t), {sig(x) for x in st}) for t, st in cands]
+        def vkey(c):
+            return tuple(sorted((k, n) for k, n in c.items() if n))
+        # 組成ベクトル → その反応系の状態の集合（足して v になる相手を辞書で引く。全組の総当たりは遅い）
+        tots: dict[tuple, list] = {}
+        for t, st in cands:
+            tots.setdefault(vkey(vec(t)), []).append({sig(x) for x in st})
         def is_sum(t, st):
             v = vec(t)
-            for a, sa in tots:
-                for b, sb in tots:
-                    if a + b - Counter({"__q": 1000}) != v:
-                        continue
-                    if all(any(tuple(sorted(x + y)) == sig(state) for x in sa for y in sb) for state in st):
-                        return True
+            want = {sig(state) for state in st}
+            for ka, sas in tots.items():
+                rest = Counter(v)
+                rest["__q"] += 1000
+                for k, n in ka:
+                    rest[k] -= n
+                if any(n < 0 for n in rest.values()):
+                    continue
+                sbs = tots.get(vkey(rest))
+                if not sbs:
+                    continue
+                for sa in sas:
+                    for sb in sbs:
+                        if all(any(tuple(sorted(x + y)) == w for x in sa for y in sb) for w in want):
+                            return True
             return False
         cands = [(t, st) for t, st in cands if not is_sum(t, st)]
         # どの状態にも化学種が MAX_SPECIES 個ある組み合わせは、ほとんどが「見物人」を入れ替えただけ
