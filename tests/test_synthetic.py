@@ -150,6 +150,9 @@ def _frag(kind, x0):
         return [("H", x0 - 1.06, 0, 0), ("C", x0, 0, 0), ("C", x0 + 1.20, 0, 0), ("H", x0 + 2.26, 0, 0)]
     if kind == "C3H4":
         return [("H", x0 - 1.06, 0, 0), ("C", x0, 0, 0), ("C", x0 + 1.20, 0, 0)] + me(x0 + 2.66)
+    if kind == "NMeC2H2":  # N–C 結合ができたあと（N に CH3 と CH=CH がつく）
+        return [("N", x0, 0, 0)] + me(x0 + 1.47) + [("C", x0 - 1.38, 0, 0), ("H", x0 - 1.9, 0.9, 0),
+                                                    ("C", x0 - 2.1, -1.1, 0), ("H", x0 - 3.15, -1.0, 0)]
     raise ValueError(kind)
 
 
@@ -229,3 +232,23 @@ def test_screening_rows(tmp_path):
     r = min(rows, key=lambda r: r["dG"])
     assert r["complex"] == "A_Me" and r["substrates"] == ["ace"] and r["leaving"] == ["PH3"]
     assert abs(r["dG"] - 0.05 * 627.5095) < 0.01  # 化学種の数は同じなので 1 M 補正は 0
+
+
+def test_auto_dissociated_state_last(tmp_path):
+    """生成物から錯体の部分が外れた状態は、出発状態と組成が同じでも図の最後に並ぶこと。"""
+    from backend.model import db
+    from backend.model.autodiagram import find_systems
+    conn = db.connect(tmp_path, tmp_path / "idx.sqlite")
+    P4 = ("PH3", "PH3", "PH3", "PH3")
+    _insert(conn, "A", _mol("NMe", *P4), -100.0)
+    _insert(conn, "TS", _mol("NMe", "C2H2", *P4[:3]), -79.95, ts=True)
+    _insert(conn, "prod", _mol("NMeC2H2", *P4[:3]), -80.05)
+    _insert(conn, "WP4", _mol(*P4), -60.0)
+    _insert(conn, "org", _mol("NMeC2H2", metal=False), -60.1, folder="Small")
+    _insert(conn, "ace", _mol("C2H2", metal=False), -20.0, folder="Small")
+    _insert(conn, "PH3", _mol("PH3", metal=False), -40.0, folder="Small")
+    conn.commit()
+    sy = [s for s in find_systems(conn) if any("TS" in st["label"] for st in s["spec"]["states"])]
+    assert sy, find_systems(conn)
+    labels = [st["label"] for st in sy[0]["spec"]["states"]]
+    assert labels == ["A + ace", "TS + PH3", "prod + PH3", "WP4 + org"], labels

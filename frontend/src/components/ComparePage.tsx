@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import ScreeningTables from "./ScreeningTable";
 import { api, AutoSystem, Choice, Diagram, DiagramResult, DiagramSpec, SpinPair } from "../api";
 import { MULT, STATUS, statusLabel } from "../format";
 import EnergyDiagram, { downloadPng, downloadSvg } from "./EnergyDiagram";
@@ -11,7 +10,12 @@ function blankSpec(): DiagramSpec {
   return { states: [{ label: "出発", calcs: [] }], qty: "G", std1M: true, notes: [] };
 }
 
-export default function ComparePage({ onOpenCalc }: { onOpenCalc: (id: number) => void }) {
+export default function ComparePage({ onOpenCalc, incoming, onIncomingUsed }: {
+  onOpenCalc: (id: number) => void;
+  /** ほかのタブ（スクリーニング）から開く反応。あれば新しい図として開く */
+  incoming?: { title: string; spec: DiagramSpec } | null;
+  onIncomingUsed?: () => void;
+}) {
   const [diagrams, setDiagrams] = useState<Diagram[]>([]);
   const [cur, setCur] = useState<Diagram | null>(null);
   const [res, setRes] = useState<DiagramResult | null>(null);
@@ -24,7 +28,13 @@ export default function ComparePage({ onOpenCalc }: { onOpenCalc: (id: number) =
   useEffect(() => {
     api.diagrams().then((ds) => {
       setDiagrams(ds);
-      setCur(ds[0] || { id: 0, title: "反応エネルギー図", spec: blankSpec() });
+      if (incoming) {
+        setCur({ id: 0, title: incoming.title, spec: incoming.spec });
+        setSaved(false);
+        onIncomingUsed?.();
+      } else {
+        setCur(ds[0] || { id: 0, title: "反応エネルギー図", spec: blankSpec() });
+      }
     });
     api.choices().then(setChoices);
     api.spin().then(setSpin);
@@ -141,7 +151,6 @@ export default function ComparePage({ onOpenCalc }: { onOpenCalc: (id: number) =
 
   return (
     <div className="todo">
-      <ScreeningTables systems={auto} onOpenCalc={onOpenCalc} onDiagram={openAuto} />
       <section className="card todo-main">
         <div className="card-head">
           <select aria-label="エネルギー図を選ぶ" value={cur.id || ""} onChange={(e) => pick(Number(e.target.value))}>
@@ -292,7 +301,7 @@ export default function ComparePage({ onOpenCalc }: { onOpenCalc: (id: number) =
             <span className="muted small">原子の数がそろう計算の組み合わせを探しました</span>
           </div>
           {autoDiagrams.length === 0 && <p className="pad muted small" style={{ paddingTop: 10 }}>同じ条件で原子数がそろう組み合わせは見つかりませんでした。</p>}
-          {nScreen > 0 && <p className="pad muted small" style={{ paddingTop: 10 }}>出発状態 → TS だけの反応（スクリーニング）{nScreen} 件は、上の表にまとめています。</p>}
+          {nScreen > 0 && <p className="pad muted small" style={{ paddingTop: 10 }}>出発状態 → TS だけの反応（スクリーニング）{nScreen} 件は「スクリーニング」タブの表にまとめています。</p>}
           {autoDiagrams.map((a, i) => (
             <div className="bad" key={i}>
               <div className="row-wrap">

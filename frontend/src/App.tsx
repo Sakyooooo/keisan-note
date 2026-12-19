@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, Group, GroupDetail, OrbitalCalc, Status } from "./api";
+import { api, DiagramSpec, Group, GroupDetail, OrbitalCalc, Status } from "./api";
 import { bytes, dateFromEpoch } from "./format";
 import DetailPanel from "./components/DetailPanel";
 import LineagePanel from "./components/LineagePanel";
 import TodoPage from "./components/TodoPage";
 import ComparePage from "./components/ComparePage";
+import ScreeningPage from "./components/ScreeningPage";
 import Tour, { TOUR_KEY, TOUR_STEPS } from "./components/Tour";
 
-type View = "lineage" | "todo" | "compare";
+type View = "lineage" | "todo" | "compare" | "screen";
 
 function readHash() {
   const h = new URLSearchParams(location.hash.slice(1));
@@ -23,6 +24,8 @@ export default function App() {
   const [status, setStatus] = useState<Status | null>(null);
   const [groups, setGroups] = useState<Group[]>([]);
   const [view, setView] = useState<View>(init.view);
+  // スクリーニングの表から「図」で開く反応（比較タブに渡す）
+  const [incoming, setIncoming] = useState<{ title: string; spec: DiagramSpec } | null>(null);
   const [groupId, setGroupId] = useState<number | null>(init.group);
   const [gd, setGd] = useState<GroupDetail | null>(null);
   const [calcId, setCalcId] = useState<number | null>(init.calc);
@@ -145,6 +148,7 @@ export default function App() {
             要対応{todo ? `（${todo.squid_log + todo.incomplete + todo.error}）` : ""}
           </button>
           <button type="button" data-tour="compare" className={view === "compare" ? "on" : ""} onClick={() => setView("compare")}>比較</button>
+          <button type="button" className={view === "screen" ? "on" : ""} onClick={() => setView("screen")}>スクリーニング</button>
           <button type="button" disabled title="Phase 2 で実装">スキャン</button>
         </nav>
         <div className="search" data-tour="search">
@@ -224,7 +228,10 @@ export default function App() {
           {view === "todo" ? (
             <TodoPage onOpenCalc={(id) => openCalc(id)} />
           ) : view === "compare" ? (
-            <ComparePage onOpenCalc={(id) => openCalc(id)} />
+            <ComparePage onOpenCalc={(id) => openCalc(id)} incoming={incoming} onIncomingUsed={() => setIncoming(null)} />
+          ) : view === "screen" ? (
+            <ScreeningPage onOpenCalc={(id) => openCalc(id)}
+              onDiagram={(a) => { setIncoming({ title: a.title, spec: structuredClone(a.spec) }); setView("compare"); }} />
           ) : (
             <div className="split">
               {gd ? (
