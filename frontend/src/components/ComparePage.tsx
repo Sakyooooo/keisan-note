@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import ScreeningTables from "./ScreeningTable";
 import { api, AutoSystem, Choice, Diagram, DiagramResult, DiagramSpec, SpinPair } from "../api";
 import { MULT, STATUS, statusLabel } from "../format";
 import EnergyDiagram, { downloadPng, downloadSvg } from "./EnergyDiagram";
@@ -130,8 +131,17 @@ export default function ComparePage({ onOpenCalc }: { onOpenCalc: (id: number) =
   const nOk = res?.checks.filter((c) => c.ok === true).length ?? 0;
   const nWarn = res?.checks.filter((c) => c.ok === false).length ?? 0;
 
+  const openAuto = (a: AutoSystem) => {
+    setCur({ id: 0, title: a.title, spec: structuredClone(a.spec) });
+    setSaved(false);
+    window.scrollTo({ top: 0 });
+  };
+  const autoDiagrams = auto.filter((a) => !a.screen);
+  const nScreen = auto.length - autoDiagrams.length;
+
   return (
     <div className="todo">
+      <ScreeningTables systems={auto} onOpenCalc={onOpenCalc} onDiagram={openAuto} />
       <section className="card todo-main">
         <div className="card-head">
           <select aria-label="エネルギー図を選ぶ" value={cur.id || ""} onChange={(e) => pick(Number(e.target.value))}>
@@ -281,8 +291,9 @@ export default function ComparePage({ onOpenCalc }: { onOpenCalc: (id: number) =
             <h2>自動で見つけた反応</h2>
             <span className="muted small">原子の数がそろう計算の組み合わせを探しました</span>
           </div>
-          {auto.length === 0 && <p className="pad muted small" style={{ paddingTop: 10 }}>同じ条件で原子数がそろう組み合わせは見つかりませんでした。</p>}
-          {auto.map((a, i) => (
+          {autoDiagrams.length === 0 && <p className="pad muted small" style={{ paddingTop: 10 }}>同じ条件で原子数がそろう組み合わせは見つかりませんでした。</p>}
+          {nScreen > 0 && <p className="pad muted small" style={{ paddingTop: 10 }}>出発状態 → TS だけの反応（スクリーニング）{nScreen} 件は、上の表にまとめています。</p>}
+          {autoDiagrams.map((a, i) => (
             <div className="bad" key={i}>
               <div className="row-wrap">
                 <strong>{a.title}</strong>
@@ -299,7 +310,7 @@ export default function ComparePage({ onOpenCalc }: { onOpenCalc: (id: number) =
                 </div>
               )}
               <div>
-                <button type="button" onClick={() => { setCur({ id: 0, title: a.title, spec: structuredClone(a.spec) }); setSaved(false); window.scrollTo({ top: 0 }); }}>
+                <button type="button" onClick={() => openAuto(a)}>
                   この組み合わせで図を作る
                 </button>
               </div>

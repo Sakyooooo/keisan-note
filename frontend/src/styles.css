@@ -127,6 +127,15 @@ td.num, th.num { text-align: right; }
 .todo-main { flex: 3 1 620px; }
 .todo-side { flex: 2 1 400px; display: flex; flex-direction: column; gap: 14px; min-width: 0; }
 .todo td { white-space: normal; vertical-align: top; }
+/* スクリーニングの一覧表（比較画面の上、全幅） */
+.screen-card { flex: 1 1 100%; min-width: 0; }
+.screen-table td { vertical-align: middle; }
+.screen-table tr.best td { background: var(--ok-bg); }
+.screen-table tr.pending td { color: var(--muted, #888); }
+.screen-table .bar-col { width: 22%; min-width: 120px; }
+.screen-bar { height: 10px; border-radius: 5px; background: #8fb3d9; }
+.screen-bar.best { background: var(--ok); }
+.ok-strong { color: var(--ok); font-weight: 600; }
 .bad { padding: 10px 16px; border-bottom: 1px solid var(--line2); display: flex; flex-direction: column; gap: 4px; line-height: 1.6; }
 .cleanup { margin: 0; padding: 12px 16px 14px 34px; font-size: 13px; line-height: 1.8; }
 .cleanup .mono { overflow-wrap: anywhere; }

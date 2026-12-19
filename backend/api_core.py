@@ -499,8 +499,13 @@ def build_routes(st) -> Router:
 
     @r.get("/api/compare/auto")
     def auto():
-        from .model.autodiagram import find_systems
-        return find_systems(conn())
+        from .model.autodiagram import find_systems, screening_rows
+        c = conn()
+        systems = find_systems(c)
+        for s in systems:
+            if s.get("screen"):
+                s["screen"]["rows"] = screening_rows(c, s)
+        return systems
 
     @r.get("/api/compare/spin")
     def spin():

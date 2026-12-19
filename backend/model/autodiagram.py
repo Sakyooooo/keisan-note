@@ -375,6 +375,35 @@ def _total(slots) -> tuple:
     return (tuple(sorted(c.items())), q)
 
 
+def screening_rows(conn, system: dict) -> list[dict]:
+    """スクリーニング用の反応系（出発状態 → TS）を、TS 1 つにつき 1 行の表にする。"""
+    from .compare import compute
+    res = compute(conn, system["spec"])
+    sts = res["states"]
+    if not sts:
+        return []
+    start = sts[0]["items"]
+    cx = start[0] if start else {}
+    rows = []
+    for st in sts[1:]:
+        items = st["items"]
+        t = items[0] if items else {}
+        rows.append({
+            "complex": cx.get("name"), "complex_id": cx.get("id"),
+            "substrates": [x.get("name") for x in start[1:]],
+            "ts": t.get("name"), "ts_id": t.get("id"),
+            # TS がまだ計算できていない（エラー・log 未取得など）ときの印。名前は試した計算
+            "pending": st["label"].startswith("前駆錯体／TS／生成物"),
+            "ts_status": t.get("status"),
+            "leaving": [x.get("name") for x in items[1:]],
+            "dG": st["rel"], "imag": t.get("lowest_freq") if t.get("n_imag") == 1 else None,
+            "n_imag": t.get("n_imag"),
+            "missing": st["missing"],
+            "qty": res["qty"],
+        })
+    return rows
+
+
 def find_systems(conn) -> list[dict]:
     rows = [dict(r) for r in conn.execute("SELECT c.*, g.name AS gname FROM calculations c LEFT JOIN groups g ON g.id=c.group_id "
                                           "WHERE c.formula IS NOT NULL AND c.formula != ''")
@@ -638,7 +667,15 @@ def _describe(conn, tot, states, cls_rows, all_rows) -> dict | None:
     gname = (r0["gname"] if ts or stable else None) or (ref_big["gname"] if ref_big else None) or big.formula
     title = f"{gname}：{spec_states[0]['label']} の反応" if spec_states else gname
     total_c = Counter(dict(tot[0]))
+    # 出発状態から TS へ1段だけの反応（前駆錯体・生成物がない）は、図より表で比べるほうが見やすい
+    # （置換基違い・基質違いを並べるスクリーニング）。比較画面ではこれを一覧表にまとめる。
+    screen = None
+    if not stable and len(without) == 1 and len(with_big) == 1 and (ts or _ts_slot(big)):
+        screen = {"folder": (r0.get("dir") or "").replace("\\", "/")}
+        # 1段だけの比較なので、前駆錯体がないことは「足りないもの」に入れない
+        missing = [m for m in missing if not (m.startswith("前駆錯体（") and "TS の手前" in m)]
     return {
+        "screen": screen,
         "title": title,
         "conditions": _pretty_cls(r0),
         "total": _formula_str(total_c) + (f"（電荷 {tot[1]}）" if tot[1] else ""),

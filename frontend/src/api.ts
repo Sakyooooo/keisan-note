@@ -143,7 +143,16 @@ export type DiagramResult = {
   checks: { ok: boolean | null; label: string; detail: string }[];
 };
 export type Choice = { key: string; id: number; name: string; formula: string; charge: number; mult: number; status: string; has_g: boolean; basis: string; group: string | null };
-export type AutoSystem = { title: string; conditions: string; total: string; spec: DiagramSpec; missing: string[]; n_states: number; n_ready: number; complete: boolean };
+export type ScreenRow = {
+  complex: string | null; complex_id: number | null; substrates: (string | null)[];
+  ts: string | null; ts_id: number | null; ts_status: string | null; pending: boolean;
+  leaving: (string | null)[]; dG: number | null; imag: number | null; n_imag: number | null; missing: string[]; qty: string;
+};
+export type AutoSystem = {
+  title: string; conditions: string; total: string; spec: DiagramSpec; missing: string[]; n_states: number; n_ready: number; complete: boolean;
+  /** 出発状態 → TS の1段だけの反応（スクリーニング）。比較画面では図ではなく表にまとめる */
+  screen?: { folder: string; rows?: ScreenRow[] } | null;
+};
 export type SpinPair = {
   group: string; formula: string; charge: number; method: string; basis: string; delta: number; provisional: boolean; has_g: boolean;
   low: { id: number; name: string; mult: number; status: string; s2: number | null; s2_after: number | null };
