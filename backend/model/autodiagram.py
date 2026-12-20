@@ -366,10 +366,16 @@ def _ts_slot(slot) -> bool:
     return not any(_stable_cand(r) for r in slot.calcs)
 
 
-def _top_dir(r) -> str:
-    """計算のある一番上のフォルダ（読み込むフォルダからの相対）"""
-    d = (r.get("dir") or "").replace("\\", "/").strip("/")
-    return d.split("/", 1)[0]
+def _dir_of(r) -> str:
+    """計算のあるフォルダ（読み込むフォルダからの相対、/ 区切り）"""
+    return (r.get("dir") or "").replace("\\", "/").strip("/")
+
+
+def _dir_related(a: str, b: str) -> bool:
+    """同じフォルダか、一方が他方の親（祖先）フォルダ"""
+    if a == b:
+        return True
+    return a.startswith(b + "/") or b.startswith(a + "/") or a == "" or b == ""
 
 
 def _total(slots) -> tuple:
@@ -472,14 +478,16 @@ def _find_systems(conn, raw) -> list[dict]:
             for group in _cluster(states, _state_sig):
                 if len(group) >= 2:
                     cands.append((tot, group))
-        # 錯体（金属を含む化学種）は、いちばん大きい枠と同じ一番上のフォルダにある計算だけを使う。
+        # 錯体（金属を含む化学種）は、いちばん大きい枠と同じフォルダか、その親・子のフォルダにある計算だけを使う。
         # 別の系（例：アリール基違いの錯体）の錯体と小さい分子の組成がたまたま合っただけの状態を除く。
+        # 同じ一番上のフォルダでも、横並びのフォルダ（例：本計算の DFT とモデル錯体のスクリーニング用フォルダ）
+        # の錯体は混ぜない（共通の断片の計算を通して、スクリーニングにモデル錯体の解離状態が入り込むため）。
         # 配位子や基質（金属を含まない分子）はどのフォルダの計算でもよい。
         def same_home(st):
             big = max({id(x): x for state in st for x in state}.values(), key=lambda x: x.size)
-            home = {_top_dir(r) for r in big.calcs}
+            home = {_dir_of(r) for r in big.calcs}
             return [state for state in st
-                    if all(not x.metal or any(_top_dir(r) in home for r in x.calcs) for x in state)]
+                    if all(not x.metal or any(_dir_related(_dir_of(r), h) for r in x.calcs for h in home) for x in state)]
         cands = [(t, st2) for t, st in cands if len(st2 := same_home(st)) >= 2]
         # 各状態の「大きい化学種」（錯体など）は1つだけ。錯体どうしをまたぐ組み合わせは除く
         def one_big(st):
@@ -561,7 +569,19 @@ def _find_systems(conn, raw) -> list[dict]:
         for tot, states in keep:
             sysd = _describe(conn, tot, states, rs, all_rows)
             if sysd:
+                slots_here = {id(x): x for st in states for x in st}.values()
+                sysd["_metal"] = {(key, id(x)) for x in slots_here if x.metal}
+                sysd["_has_ts"] = any(_is_ts_calc(r) for x in slots_here for r in x.calcs)
                 systems.append(sysd)
+    # TS が1つもない反応系（錯体に配位子が付く・外れるだけ）で、その錯体がどれも他の反応系の図に出ているものは
+    # 大きい図の一部なので別の図にしない（例：解離した断片 + 配位子 → 錯体）
+    shown: set = set()
+    for sy in systems:
+        if sy["_has_ts"]:
+            shown |= sy["_metal"]
+    systems = [sy for sy in systems if sy["_has_ts"] or not sy["_metal"] or not sy["_metal"] <= shown]
+    for sy in systems:
+        del sy["_metal"], sy["_has_ts"]
     systems.sort(key=lambda s: (-s["n_ready"], -s["n_states"], s["title"]))
     return systems
 
