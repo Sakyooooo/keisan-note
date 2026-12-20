@@ -252,3 +252,23 @@ def test_auto_dissociated_state_last(tmp_path):
     assert sy, find_systems(conn)
     labels = [st["label"] for st in sy[0]["spec"]["states"]]
     assert labels == ["A + ace", "TS + PH3", "prod + PH3", "WP4 + org"], labels
+
+
+def test_screening_ignores_sibling_folder_fragment(tmp_path):
+    """本計算のフォルダにある錯体の断片（モデル錯体から配位子が外れたものと同じ組成）が、
+    横並びのスクリーニング用フォルダの反応に入り込まず、スクリーニングのままであること。"""
+    from backend.model import db
+    from backend.model.autodiagram import find_systems
+    conn = db.connect(tmp_path, tmp_path / "idx.sqlite")
+    _insert(conn, "A_Me", _mol("NMe", "PH3", "PH3", "PH3"), -100.0, folder="Sys/Screen")
+    _insert(conn, "TS_Me_ace", _mol("NMe", "PH3", "PH3", "C2H2"), -79.95, ts=True, folder="Sys/Screen")
+    _insert(conn, "frag", _mol("NMe", "PH3", "PH3"), -59.9, folder="Sys/Main")
+    _insert(conn, "ace", _mol("C2H2", metal=False), -20.0, folder="Small")
+    _insert(conn, "PH3", _mol("PH3", metal=False), -40.0, folder="Small")
+    conn.commit()
+    ss = find_systems(conn)
+    assert not any("frag" in st["label"] for s in ss for st in s["spec"]["states"]), ss
+    scr = [s for s in ss if s.get("screen")]
+    assert len(scr) == 1 and scr[0]["screen"]["folder"] == "Sys/Screen"
+    assert not [s for s in ss if not s.get("screen")]
+
