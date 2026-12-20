@@ -1,10 +1,34 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api, AutoSystem, Choice, Diagram, DiagramResult, DiagramSpec, SpinPair } from "../api";
+import { api, AutoSystem, Choice, Diagram, DiagramResult, DiagramSnapshot, DiagramSpec, SpinPair } from "../api";
 import { MULT, STATUS, statusLabel } from "../format";
 import EnergyDiagram, { downloadPng, downloadSvg } from "./EnergyDiagram";
 
 const HARTREE_FMT = (v: number | null | undefined) => (v === null || v === undefined ? "—" : (v < 0 ? "−" : "") + Math.abs(v).toFixed(6));
 const KCAL = (v: number | null | undefined) => (v === null || v === undefined ? "—" : (v < 0 ? "−" : "") + Math.abs(v).toFixed(1));
+
+const SAVED_AT = (t: number | null | undefined) =>
+  t ? new Date(t * 1000).toLocaleString("ja-JP", { year: "numeric", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
+
+/** 完成形として保存したときの値と今の値の違い（計算が増えた・再計算された・log を取り直した等） */
+function snapshotDiff(snap: DiagramSnapshot, res: DiagramResult): string[] {
+  const out: string[] = [];
+  if (snap.qty !== res.qty || snap.std1M !== res.std1M) return out;
+  res.states.forEach((st, i) => {
+    const old = snap.states[i];
+    if (!old) return;
+    const a = old.rel, b = st.rel;
+    const changedRel = (a === null) !== (b === null) || (a !== null && b !== null && Math.abs(a - b) >= 0.05);
+    const oldVal = Object.fromEntries(old.items.map((it) => [it.key, it.value]));
+    const recalc = st.items.filter((it) => {
+      const v0 = oldVal[it.key], v1 = it.value ?? null;
+      return (v0 ?? null) === null ? v1 !== null : v1 === null || Math.abs((v0 as number) - v1) > 1e-6;
+    }).map((it) => it.name);
+    if (changedRel || recalc.length) {
+      out.push(`${st.label}：${KCAL(a)} → ${KCAL(b)}` + (recalc.length ? `（値が変わった計算：${recalc.join("、")}）` : ""));
+    }
+  });
+  return out;
+}
 
 function blankSpec(): DiagramSpec {
   return { states: [{ label: "出発", calcs: [] }], qty: "G", std1M: true, notes: [] };
@@ -72,7 +96,8 @@ export default function ComparePage({ onOpenCalc, incoming, onIncomingUsed }: {
 
   // 自動保存（索引 DB に保存。フォルダには書かない）
   useEffect(() => {
-    if (!cur || saved) return;
+    // 完成形の図は勝手に上書きしない（「完成形を更新」を押したときだけ保存）
+    if (!cur || saved || cur.finished) return;
     const t = setTimeout(async () => {
       const r = await api.saveDiagram({ id: cur.id || null, title: cur.title, spec: cur.spec });
       if (!cur.id) setCur((c) => (c ? { ...c, id: r.id } : c));
@@ -122,6 +147,19 @@ export default function ComparePage({ onOpenCalc, incoming, onIncomingUsed }: {
       setSaved(true);
     }
   };
+  const putDiagram = (d: Diagram) => {
+    setCur(d);
+    setDiagrams((ds) => (ds.some((x) => x.id === d.id) ? ds.map((x) => (x.id === d.id ? d : x)) : [...ds, d]));
+    setSaved(true);
+  };
+  /** 完成形として保存（今の値を記録する）。完成形の図なら、変更を反映して保存し直す */
+  const finish = async () => {
+    putDiagram(await api.saveDiagram({ id: cur.id || null, title: cur.title, spec: cur.spec, finished: true }));
+  };
+  const unfinish = async () => {
+    if (!cur.id) return;
+    putDiagram(await api.saveDiagram({ id: cur.id, title: cur.title, spec: cur.spec, finished: false }));
+  };
   const newDiagram = () => {
     setCur({ id: 0, title: "新しい反応エネルギー図", spec: blankSpec() });
     setSaved(false);
@@ -132,6 +170,7 @@ export default function ComparePage({ onOpenCalc, incoming, onIncomingUsed }: {
   };
   const del = async () => {
     if (!cur.id) return;
+    if (cur.finished && !window.confirm(`完成形の図「${cur.title}」を削除します。よろしいですか？`)) return;
     await api.deleteDiagram(cur.id);
     const rest = diagrams.filter((d) => d.id !== cur.id);
     setDiagrams(rest);
@@ -165,6 +204,9 @@ export default function ComparePage({ onOpenCalc, incoming, onIncomingUsed }: {
     setSaved(false);
     window.scrollTo({ top: 0 });
   };
+  const finishedList = diagrams.filter((d) => d.finished);
+  const workingList = diagrams.filter((d) => !d.finished);
+  const diff = cur.finished && cur.snapshot && res && saved ? snapshotDiff(cur.snapshot, res) : [];
   const autoDiagrams = (auto || []).filter((a) => !a.screen);
   const nScreen = (auto || []).length - autoDiagrams.length;
 
@@ -174,12 +216,32 @@ export default function ComparePage({ onOpenCalc, incoming, onIncomingUsed }: {
         <div className="card-head">
           <select aria-label="エネルギー図を選ぶ" value={cur.id || ""} onChange={(e) => pick(Number(e.target.value))}>
             {!cur.id && <option value="">（新規・未保存）</option>}
-            {diagrams.map((d) => <option key={d.id} value={d.id}>{d.title}</option>)}
+            {finishedList.length > 0 && (
+              <optgroup label="完成形（保存した図）">
+                {finishedList.map((d) => <option key={d.id} value={d.id}>★ {d.title}</option>)}
+              </optgroup>
+            )}
+            <optgroup label="作業中">
+              {workingList.map((d) => <option key={d.id} value={d.id}>{d.title}</option>)}
+            </optgroup>
           </select>
           <button type="button" onClick={newDiagram}>新規</button>
           <button type="button" onClick={dup}>複製</button>
           <button type="button" onClick={del} disabled={!cur.id}>削除</button>
-          <span className="muted small">{saved ? "保存済み" : "保存中…"}</span>
+          {cur.finished ? (
+            <>
+              <span className="pill ok" title={`保存した日時：${SAVED_AT(cur.saved_at)}`}>★ 完成形</span>
+              {!saved && <button type="button" className="primary" onClick={finish} title="今の変更で完成形を保存し直します">完成形を更新</button>}
+              {!saved && <button type="button" onClick={() => pick(cur.id)}>変更を取り消す</button>}
+              <button type="button" onClick={unfinish} title="完成形の印を外して「作業中」に戻します（図は消えません）">完成形から外す</button>
+              <span className="muted small">{saved ? `${SAVED_AT(cur.saved_at)} に保存` : "変更はまだ保存していません"}</span>
+            </>
+          ) : (
+            <>
+              <button type="button" className="primary" onClick={finish} title="この図を完成形として保存します。計算が増えても中身は変わらず、値が変わったときはお知らせします">★ 完成形として保存</button>
+              <span className="muted small">{saved ? "作業中（自動保存済み）" : "保存中…"}</span>
+            </>
+          )}
           <div className="grow" />
           <div className="seg" role="group" aria-label="エネルギーの種類">
             {(["G", "H", "E"] as const).map((q) => (
@@ -208,6 +270,15 @@ export default function ComparePage({ onOpenCalc, incoming, onIncomingUsed }: {
           <label className="small row-wrap">図のタイトル
             <input value={cur.title} onChange={(e) => edit((s) => s, e.target.value)} style={{ flex: "1 1 300px" }} />
           </label>
+          {cur.finished && saved && res && (diff.length > 0 ? (
+            <div className="snap-warn small">
+              <div><strong>完成形として保存したとき（{SAVED_AT(cur.saved_at)}）から値が変わっています。</strong>計算の再実行や log の取り直しで、同じ名前の計算の値が変わったためです。</div>
+              <ul>{diff.map((d, k) => <li key={k}>{d}</li>)}</ul>
+              <button type="button" onClick={finish}>今の値で保存し直す</button>
+            </div>
+          ) : (
+            <div className="muted small">完成形として保存したときの値と同じです。</div>
+          ))}
           {res && <EnergyDiagram ref={svgRef} res={res} title={cur.title} structs={spec.structs !== false} showH={!!spec.showH} views={spec.states.map((x) => x.views)} offsets={spec.states.map((x) => x.offset)}
             onView={(i, key, v) => setState(i, (x) => { const vs = { ...(x.views || {}) }; if (v) vs[key] = v; else delete vs[key]; x.views = vs; if (!Object.keys(vs).length) delete x.views; })}
             onOffset={(i, o) => setState(i, (x) => { if (o) x.offset = o; else delete x.offset; })} />}
@@ -314,6 +385,27 @@ export default function ComparePage({ onOpenCalc, incoming, onIncomingUsed }: {
         </div>
       </section>
       <div className="todo-side">
+        <section className="card">
+          <div className="card-head">
+            <h2>保存した図（完成形）</h2>
+            <span className="muted small">計算が増えても中身は変わりません</span>
+          </div>
+          {finishedList.length === 0 ? (
+            <p className="pad muted small" style={{ paddingTop: 10 }}>
+              まだありません。図を開いて「★ 完成形として保存」を押すと、ここに並びます。
+              下の「自動で見つけた反応」は新しい計算に合わせて変わりますが、保存した図は変わりません。
+            </p>
+          ) : (
+            <ul className="saved-list">
+              {finishedList.map((d) => (
+                <li key={d.id} className={d.id === cur.id ? "on" : ""}>
+                  <button type="button" className="linklike" onClick={() => pick(d.id)}>★ {d.title}</button>
+                  <span className="muted small">{d.spec.states.length} 段 ・ {SAVED_AT(d.saved_at)} 保存</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
         <section className="card">
           <div className="card-head">
             <h2>自動で見つけた反応</h2>

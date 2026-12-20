@@ -134,7 +134,9 @@ export type DiagramSpec = {
   }[];
   qty: "G" | "H" | "E"; std1M: boolean; notes?: string[]; structs?: boolean; showH?: boolean;
 };
-export type Diagram = { id: number; title: string; spec: DiagramSpec };
+/** 完成形として保存したときの値（あとで計算が変わったら知らせるため） */
+export type DiagramSnapshot = { qty: string; std1M: boolean; states: { label: string; rel: number | null; items: { key: string; value: number | null }[] }[] };
+export type Diagram = { id: number; title: string; spec: DiagramSpec; finished?: boolean; saved_at?: number | null; snapshot?: DiagramSnapshot | null };
 export type DiagramItem = { key: string; id?: number; name: string; value?: number | null; status?: string; n_imag?: number | null; lowest_freq?: number | null; formula?: string; missing?: boolean };
 export type DiagramResult = {
   qty: string; label: string; std1M: boolean; T: number; corr: number;
@@ -224,7 +226,8 @@ export const api = {
     post("/api/edges/decision", { parent_key, child_key, kind, decision }),
   search: (q: string) => get<{ id: number; display_name: string; group_id: number; status: string }[]>(`/api/search?q=${encodeURIComponent(q)}`),
   diagrams: () => get<Diagram[]>("/api/compare/diagrams"),
-  saveDiagram: (d: { id?: number | null; title: string; spec: DiagramSpec }) => post<{ id: number }>("/api/compare/diagrams", d),
+  /** finished: true＝完成形として保存（今の値を記録）、false＝完成形から外す、省略＝作業中の保存 */
+  saveDiagram: (d: { id?: number | null; title: string; spec: DiagramSpec; finished?: boolean }) => post<Diagram>("/api/compare/diagrams", d),
   deleteDiagram: (id: number) => req("DELETE", `/api/compare/diagrams/${id}`),
   compute: (spec: DiagramSpec) => post<DiagramResult>("/api/compare/compute", spec),
   choices: () => get<Choice[]>("/api/compare/choices"),
