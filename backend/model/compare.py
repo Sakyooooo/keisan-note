@@ -136,16 +136,40 @@ def _calc_rows(conn, keys) -> dict:
 def ensure_table(conn):
     conn.execute("CREATE TABLE IF NOT EXISTS diagrams (id INTEGER PRIMARY KEY, title TEXT, spec TEXT, "
                  "created_at REAL, updated_at REAL)")
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(diagrams)")}
+    # 完成形として保存した図：finished=1、保存したときの値（snapshot）と日時（saved_at）を残す
+    if "finished" not in cols:
+        conn.execute("ALTER TABLE diagrams ADD COLUMN finished INTEGER DEFAULT 0")
+    if "snapshot" not in cols:
+        conn.execute("ALTER TABLE diagrams ADD COLUMN snapshot TEXT")
+    if "saved_at" not in cols:
+        conn.execute("ALTER TABLE diagrams ADD COLUMN saved_at REAL")
+
+
+def _diagram_dict(r) -> dict:
+    return {"id": r["id"], "title": r["title"], "spec": json.loads(r["spec"]),
+            "finished": bool(r["finished"]), "saved_at": r["saved_at"],
+            "snapshot": json.loads(r["snapshot"]) if r["snapshot"] else None}
 
 
 def list_diagrams(conn) -> list[dict]:
     ensure_table(conn)
     seed_presets(conn)
-    return [{"id": r["id"], "title": r["title"], "spec": json.loads(r["spec"])}
-            for r in conn.execute("SELECT * FROM diagrams ORDER BY id")]
+    return [_diagram_dict(r) for r in conn.execute("SELECT * FROM diagrams ORDER BY id")]
 
 
-def save_diagram(conn, did: int | None, title: str, spec: dict) -> int:
+def snapshot_of(conn, spec: dict) -> dict:
+    """完成形として保存するときの値。あとで計算が増えたり再計算されたりしたとき、どこが変わったかを示すのに使う。"""
+    res = compute(conn, spec)
+    return {"qty": res["qty"], "std1M": res["std1M"],
+            "states": [{"label": s["label"], "rel": s["rel"],
+                        "items": [{"key": it.get("key"), "value": it.get("value")} for it in s.get("items", [])]}
+                       for s in res["states"]]}
+
+
+def save_diagram(conn, did: int | None, title: str, spec: dict, finished: bool | None = None) -> int:
+    """図を保存する。finished=True で完成形として保存（そのときの値を記録）、False で完成形から外す、
+    None なら完成形かどうかは変えない（作業中の自動保存）。"""
     ensure_table(conn)
     now = time.time()
     s = json.dumps(spec, ensure_ascii=False)
@@ -154,8 +178,19 @@ def save_diagram(conn, did: int | None, title: str, spec: dict) -> int:
     else:
         did = conn.execute("INSERT INTO diagrams(title, spec, created_at, updated_at) VALUES (?,?,?,?)",
                            (title, s, now, now)).lastrowid
+    if finished is True:
+        snap = json.dumps(snapshot_of(conn, spec), ensure_ascii=False)
+        conn.execute("UPDATE diagrams SET finished=1, snapshot=?, saved_at=? WHERE id=?", (snap, now, did))
+    elif finished is False:
+        conn.execute("UPDATE diagrams SET finished=0, snapshot=NULL, saved_at=NULL WHERE id=?", (did,))
     conn.commit()
     return did
+
+
+def get_diagram(conn, did: int) -> dict | None:
+    ensure_table(conn)
+    r = conn.execute("SELECT * FROM diagrams WHERE id=?", (did,)).fetchone()
+    return _diagram_dict(r) if r else None
 
 
 def delete_diagram(conn, did: int):

@@ -272,3 +272,30 @@ def test_screening_ignores_sibling_folder_fragment(tmp_path):
     assert len(scr) == 1 and scr[0]["screen"]["folder"] == "Sys/Screen"
     assert not [s for s in ss if not s.get("screen")]
 
+
+
+def test_finished_diagram_snapshot(tmp_path):
+    """完成形として保存すると、そのときの値が記録され、作業中の保存では完成形の印と値が変わらないこと。"""
+    from backend.model import db, compare
+    conn = db.connect(tmp_path, tmp_path / "idx.sqlite")
+    _insert(conn, "A", _mol("NMe", "PH3", "PH3", "PH3"), -100.0)
+    _insert(conn, "TS", _mol("NMe", "PH3", "PH3", "C2H2"), -79.95, ts=True)
+    _insert(conn, "ace", _mol("C2H2", metal=False), -20.0, folder="Small")
+    _insert(conn, "PH3", _mol("PH3", metal=False), -40.0, folder="Small")
+    conn.commit()
+    spec = {"qty": "G", "std1M": True, "states": [{"label": "A + ace", "calcs": ["Model/A", "Small/ace"]},
+                                                  {"label": "TS + PH3", "calcs": ["Model/TS", "Small/PH3"]}]}
+    did = compare.save_diagram(conn, None, "図", spec)
+    d = compare.get_diagram(conn, did)
+    assert not d["finished"] and d["snapshot"] is None
+    compare.save_diagram(conn, did, "図", spec, finished=True)
+    d = compare.get_diagram(conn, did)
+    assert d["finished"] and d["saved_at"]
+    assert abs(d["snapshot"]["states"][1]["rel"] - 0.05 * 627.5095) < 0.01
+    assert d["snapshot"]["states"][0]["items"][0] == {"key": "Model/A", "value": -100.0}
+    compare.save_diagram(conn, did, "図2", spec)  # 作業中の保存（finished を指定しない）
+    d = compare.get_diagram(conn, did)
+    assert d["finished"] and d["title"] == "図2" and d["snapshot"]["states"][1]["rel"] is not None
+    compare.save_diagram(conn, did, "図2", spec, finished=False)
+    assert not compare.get_diagram(conn, did)["finished"]
+    assert [x["id"] for x in compare.list_diagrams(conn) if x["id"] == did]

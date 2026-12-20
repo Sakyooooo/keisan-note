@@ -481,8 +481,10 @@ def build_routes(st) -> Router:
     @r.post("/api/compare/diagrams")
     def save_diagram(body: dict):
         c = conn()
-        did = compare_mod.save_diagram(c, body.get("id"), body.get("title") or "反応エネルギー図", body.get("spec") or {})
-        return {"id": did}
+        with st.lock:
+            did = compare_mod.save_diagram(c, body.get("id"), body.get("title") or "反応エネルギー図", body.get("spec") or {},
+                                           finished=body.get("finished"))
+            return compare_mod.get_diagram(c, did)
 
     @r.delete("/api/compare/diagrams/{did}")
     def delete_diagram(did: int):
