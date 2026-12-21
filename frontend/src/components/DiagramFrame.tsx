@@ -151,7 +151,7 @@ export default function DiagramFrame({ res, svgRef, fname, views, showH, structs
   };
 
   return (
-    <div ref={box} className={`ediag-frame ${full ? "ediag-full" : ""}`} role={full ? "dialog" : undefined} aria-label={full ? "エネルギー図（全画面）" : undefined}>
+    <div ref={box} data-tour="cmp-diagram" className={`ediag-frame ${full ? "ediag-full" : ""}`} role={full ? "dialog" : undefined} aria-label={full ? "エネルギー図（全画面）" : undefined}>
       <div className="ediag-bar">
         <button type="button" onClick={toggleFull} title={full ? "元の大きさに戻す（Esc）" : "図を画面いっぱいに表示します（Esc で戻る）"}>
           {full ? "全画面を終了（Esc）" : "⛶ 全画面"}

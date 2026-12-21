@@ -492,7 +492,7 @@ export default function ComparePage({ onOpenCalc, incoming, onIncomingUsed, fold
             </>
           )}
         </section>
-        <section className="card">
+        <section className="card" data-tour="cmp-auto">
           <div className="card-head">
             <h2>自動で見つけた反応</h2>
             <span className="muted small">原子の数がそろう計算の組み合わせを探しました</span>

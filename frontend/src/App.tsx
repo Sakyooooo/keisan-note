@@ -212,8 +212,7 @@ export default function App() {
             要対応{todo ? `（${todo.squid_log + todo.incomplete + todo.error}）` : ""}
           </button>
           <button type="button" data-tour="compare" className={view === "compare" ? "on" : ""} onClick={() => { setCompareDir(null); setView("compare"); }}>比較</button>
-          <button type="button" className={view === "screen" ? "on" : ""} onClick={() => setView("screen")}>スクリーニング</button>
-          <button type="button" disabled title="Phase 2 で実装">スキャン</button>
+          <button type="button" data-tour="screen" className={view === "screen" ? "on" : ""} onClick={() => setView("screen")}>スクリーニング</button>
         </nav>
         <div className="search" data-tour="search">
           <label htmlFor="q" className="small muted">検索</label>
@@ -331,7 +330,7 @@ export default function App() {
           )}
         </main>
       </div>
-      {tour && <Tour steps={TOUR_STEPS} onClose={() => setTour(false)} />}
+      {tour && <Tour steps={TOUR_STEPS} onView={setView} onClose={() => { setTour(false); setView("lineage"); }} />}
     </div>
   );
 }
