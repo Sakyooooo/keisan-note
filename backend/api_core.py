@@ -344,7 +344,7 @@ def build_routes(st) -> Router:
                 set_setting(c, k, v.strip().strip('"'))
         return get_settings()
 
-    # ---- ORCA → .fchk（実行はローカル版だけ。ブラウザ版はコマンドを表示） ----
+    # ---- ORCA → .fchk（ローカル版はここで変換。ブラウザ版はワーカーが web_entry.molden_to_fchk で変換してダウンロード） ----
     def _fchk_src(cid: int):
         c = conn()
         r = c.execute("SELECT name, charge, detail_json FROM calculations WHERE id=?", (cid,)).fetchone()
@@ -352,7 +352,7 @@ def build_routes(st) -> Router:
             raise ApiError(404, "計算がありません")
         if (json.loads(r["detail_json"] or "{}")).get("program") != "orca":
             raise ApiError(400, "ORCA の計算ではありません")
-        fs = [dict(x) for x in c.execute("SELECT f.path, f.name, f.size FROM calc_files cf JOIN files f ON f.id=cf.file_id "
+        fs = [dict(x) for x in c.execute("SELECT f.id, f.path, f.name, f.size FROM calc_files cf JOIN files f ON f.id=cf.file_id "
                                          "WHERE cf.calc_id=?", (cid,))]
         gbw = next((f for f in fs if f["name"].lower().endswith(".gbw")), None)
         molden = next((f for f in fs if f["name"].lower().endswith((".molden.input", ".molden"))), None)
@@ -375,7 +375,8 @@ def build_routes(st) -> Router:
         from .convert import commands
         name, gbw, molden = _fchk_src(cid)
         local = bool(getattr(st, "local", False))
-        res = {"local": local, "name": name, "gbw": gbw, "molden": molden, "commands": commands(name)}
+        res = {"local": local, "name": name, "gbw": gbw, "molden": molden, "commands": commands(name),
+               "charge": getattr(st, "last_fchk_charge", None)}
         if local:
             out = _out_dir()
             from .convert import builtin_available

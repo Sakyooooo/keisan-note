@@ -39,3 +39,5 @@ frontend/public/py/
 *_property.txt
 *.cpcm
 *.opt
+*.molden
+*.molden.input

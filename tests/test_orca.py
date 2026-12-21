@@ -518,3 +518,47 @@ def test_fchk_api(tmp_path):
     r.dispatch("PUT", "/api/settings", body={"fchk_out_dir": str(tmp_path / "o")})
     info = r.dispatch("GET", f"/api/calcs/{cid}/fchk")
     assert info["out_dir"] == str(tmp_path / "o") and "tools" in info
+
+
+def test_web_scipy_shim_matches_scipy():
+    """ブラウザ版で scipy の代わりに使う小さな部品が、IOData の使う範囲で scipy と同じ値を返すこと。"""
+    import importlib.util
+    import pytest
+    np = pytest.importorskip("numpy")
+    spc = pytest.importorskip("scipy.constants")
+    import scipy.linalg as sl
+    import scipy.special as ss
+
+    def load(n):
+        spec = importlib.util.spec_from_file_location("shim_" + n, Path("backend/webshim/scipy") / f"{n}.py")
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        return m
+    c, s, li = load("constants"), load("special"), load("linalg")
+    for k, v in c._VALUES.items():
+        assert v == pytest.approx(spc.value(k), rel=1e-8), k
+    for n in range(-3, 16):
+        assert s.factorial2(n) == ss.factorial2(n, exact=True), n
+    arr = np.array([-1, 0, 1, 2, 5, 7])
+    assert (s.factorial2(arr) == ss.factorial2(arr, exact=True)).all()
+    assert all(s.binom(n, k) == ss.binom(n, k) for n in range(12) for k in range(n + 1))
+    rng = np.random.default_rng(0)
+    a = rng.random((6, 6))
+    a = a + a.T
+    b = rng.random((6, 6))
+    b = b @ b.T + 6 * np.eye(6)
+    w1, _ = sl.eigh(a, b)
+    w2, v2 = li.eigh(a, b)
+    assert np.allclose(w1, w2) and np.allclose(a @ v2, b @ v2 * w2)
+
+
+def test_web_entry_molden_to_fchk(tmp_path):
+    """ブラウザ版の入口からも、ローカル版と同じ .fchk ができること。"""
+    import pytest
+    pytest.importorskip("iodata")
+    from backend import web_entry
+    from backend.convert import molden_to_fchk
+    src = _iodata_sample("h2o.molden.input")
+    web_entry.molden_to_fchk(str(src), str(tmp_path / "web.fchk"), 0, "h2o")
+    molden_to_fchk(src, tmp_path / "local.fchk", charge=0, title="h2o")
+    assert (tmp_path / "web.fchk").read_bytes() == (tmp_path / "local.fchk").read_bytes()

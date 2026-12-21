@@ -4,7 +4,7 @@
 export const IS_WEB = import.meta.env.VITE_TARGET === "web";
 
 type Entry = { path: string; size: number; mtime: number; file: File };
-export type Progress = { stage?: "boot" | "scan"; phase: string; pct?: number; cap?: number; i?: number; n?: number; path?: string; done?: boolean };
+export type Progress = { stage?: "boot" | "scan" | "fchk"; phase: string; pct?: number; cap?: number; i?: number; n?: number; path?: string; done?: boolean };
 
 const SKIP_DIRS = new Set([".git", "__pycache__", ".ipynb_checkpoints"]);
 
@@ -12,6 +12,7 @@ let worker: Worker | null = null;
 let seq = 0;
 const pending = new Map<number, { res: (v: unknown) => void; rej: (e: Error) => void }>();
 let onProgress: (p: Progress) => void = () => {};
+let onFchk: (p: Progress) => void = () => {};
 let entries: Entry[] = [];
 let dirHandle: FileSystemDirectoryHandle | null = null;
 let fileList: File[] | null = null;
@@ -22,7 +23,7 @@ function call<T>(type: string, args: unknown): Promise<T> {
     worker = new Worker(import.meta.env.BASE_URL + "kn-worker.js");
     worker.onmessage = (ev) => {
       const m = ev.data;
-      if (m.type === "progress") return onProgress(m);
+      if (m.type === "progress") return m.stage === "fchk" ? onFchk(m) : onProgress(m);
       const p = pending.get(m.id);
       if (!p) return;
       pending.delete(m.id);
@@ -154,6 +155,17 @@ export async function readFileRange(fileId: number, start: number, end: number):
   const e = entries.find((x) => x.path === info.path);
   if (!e) throw new Error("ファイルが見つかりません：" + info.path);
   return new Uint8Array(await e.file.slice(start, end).arrayBuffer());
+}
+
+/** ORCA の molden（索引のファイル id）を、このブラウザの中で .fchk に変換する。できた中身（バイト列）とメモを返す。 */
+export async function moldenToFchk(fileId: number, name: string, charge: number | null, onPhase?: (s: string) => void) {
+  const molden = await readFileText(fileId);
+  onFchk = (p) => onPhase?.(p.phase);
+  try {
+    return await call<{ data: Uint8Array; note: string }>("fchk", { molden, name, charge });
+  } finally {
+    onFchk = () => {};
+  }
 }
 
 // 動作確認用（開発者ツールから API を呼べるように）
