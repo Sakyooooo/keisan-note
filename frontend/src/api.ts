@@ -132,7 +132,7 @@ export type DiagramSpec = {
     views?: Record<string, StateView>; // 計算ごとの向き
     offset?: { x: number; y: number }; // 構造の位置のずらし
   }[];
-  qty: "G" | "H" | "E"; std1M: boolean; notes?: string[]; structs?: boolean; showH?: boolean;
+  qty: "G" | "H" | "E"; std1M: boolean; notes?: string[]; structs?: boolean; showH?: boolean; hideLabels?: boolean;
 };
 /** 完成形として保存したときの値（あとで計算が変わったら知らせるため） */
 export type DiagramSnapshot = { qty: string; std1M: boolean; states: { label: string; rel: number | null; items: { key: string; value: number | null }[] }[] };

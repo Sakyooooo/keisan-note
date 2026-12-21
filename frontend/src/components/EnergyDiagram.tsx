@@ -27,6 +27,8 @@ export type MolViews = Record<string, View>;
 export type Offset = { x: number; y: number };
 type Props = {
   res: DiagramResult; title: string; structs?: boolean; showH?: boolean;
+  /** false で各段の名前（状態のラベル）を描かない */
+  labels?: boolean;
   views?: (MolViews | undefined)[]; offsets?: (Offset | undefined)[];
   onView?: (state: number, key: string, v: View | undefined) => void;
   onOffset?: (state: number, o: Offset | undefined) => void;
@@ -140,7 +142,7 @@ function arrange(sz: Sz[], W: number, H: number) {
 }
 
 const EnergyDiagram = forwardRef<SVGSVGElement, Props>(function EnergyDiagram(
-  { res, title, structs = true, showH = false, views = [], offsets = [], onView, onOffset }, ref) {
+  { res, title, structs = true, showH = false, labels = true, views = [], offsets = [], onView, onOffset }, ref) {
   const withMol = structs && res.states.some((s) => s.structures && s.structures.length);
   const interactive = !!onView;
   // ドラッグ中の一時的な向き・位置（離したときに保存する）
@@ -234,10 +236,10 @@ const EnergyDiagram = forwardRef<SVGSVGElement, Props>(function EnergyDiagram(
         const sts = res.states[p.i].structures || [];
         if (!sts.length || p.v === null) return null;
         const v = p.v;
-        const nl = splitLabel(p.label).length;
+        const nl = labels ? splitLabel(p.label).length : 0;
         const w = Math.min(slot * 0.98, 300);
         const aboveTop = M.t - 6, aboveBot = y(v) - 40;
-        const belowTop = y(v) + 28 + (nl - 1) * 19 + 12, belowBot = M.t + ph + 4;
+        const belowTop = nl ? y(v) + 28 + (nl - 1) * 19 + 12 : y(v) + 16, belowBot = M.t + ph + 4;
         const up = aboveBot - aboveTop >= belowBot - belowTop;
         const room = up ? aboveBot - aboveTop : belowBot - belowTop;
         const h = Math.max(60, Math.min(200, room));
@@ -264,7 +266,7 @@ const EnergyDiagram = forwardRef<SVGSVGElement, Props>(function EnergyDiagram(
       {/* 段 */}
       {pts.map((p) => {
         const color = p.ts ? "#C0392B" : "#222222";
-        const lines = splitLabel(p.label);
+        const lines = labels ? splitLabel(p.label) : [];
         if (p.v === null) {
           return (
             <g key={p.i}>

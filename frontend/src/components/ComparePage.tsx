@@ -258,6 +258,9 @@ export default function ComparePage({ onOpenCalc, incoming, onIncomingUsed }: {
           <label className="small row-wrap" title="炭素についた水素も描く（N–H・O–H・金属ヒドリドはいつも描きます）">
             <input type="checkbox" checked={!!spec.showH} disabled={spec.structs === false} onChange={(e) => edit((s) => ({ ...s, showH: e.target.checked }))} />C–H も描く
           </label>
+          <label className="small row-wrap" title="各段の下の名前（状態のラベル）をまとめて隠します。エネルギーの数値は残ります。名前は消えないので、チェックを入れ直せば戻ります">
+            <input type="checkbox" checked={!spec.hideLabels} onChange={(e) => edit((s) => { const t = { ...s }; if (e.target.checked) delete t.hideLabels; else t.hideLabels = true; return t; })} />名前を表示
+          </label>
           <button type="button" onClick={() => svgRef.current && downloadSvg(svgRef.current, fname)}>SVG</button>
           <button type="button" onClick={() => svgRef.current && downloadPng(svgRef.current, fname)}>PNG</button>
           <button type="button" onClick={exportJson} title="図の定義（どの計算をどう足すか）を保存。別のパソコンやブラウザ版で読み込めます">定義を保存</button>
@@ -279,7 +282,7 @@ export default function ComparePage({ onOpenCalc, incoming, onIncomingUsed }: {
           ) : (
             <div className="muted small">完成形として保存したときの値と同じです。</div>
           ))}
-          {res && <EnergyDiagram ref={svgRef} res={res} title={cur.title} structs={spec.structs !== false} showH={!!spec.showH} views={spec.states.map((x) => x.views)} offsets={spec.states.map((x) => x.offset)}
+          {res && <EnergyDiagram ref={svgRef} res={res} title={cur.title} structs={spec.structs !== false} showH={!!spec.showH} labels={!spec.hideLabels} views={spec.states.map((x) => x.views)} offsets={spec.states.map((x) => x.offset)}
             onView={(i, key, v) => setState(i, (x) => { const vs = { ...(x.views || {}) }; if (v) vs[key] = v; else delete vs[key]; x.views = vs; if (!Object.keys(vs).length) delete x.views; })}
             onOffset={(i, o) => setState(i, (x) => { if (o) x.offset = o; else delete x.offset; })} />}
           {res && spec.structs !== false && res.states.some((x) => x.structures?.length) && (
