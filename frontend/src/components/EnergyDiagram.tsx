@@ -298,21 +298,29 @@ export function downloadSvg(svg: SVGSVGElement, name: string) {
   trigger(URL.createObjectURL(blob), name + ".svg");
 }
 
-export function downloadPng(svg: SVGSVGElement, name: string, scale = 2) {
+/** 図を PNG にする（scale 倍の解像度、白地） */
+export function svgToPng(svg: SVGSVGElement, scale = 2): Promise<Blob> {
   const s = new XMLSerializer().serializeToString(svg);
   const H = svg.viewBox.baseVal.height || H0;
-  const img = new Image();
-  img.onload = () => {
-    const c = document.createElement("canvas");
-    c.width = W * scale;
-    c.height = H * scale;
-    const ctx = c.getContext("2d")!;
-    ctx.fillStyle = "#fff";
-    ctx.fillRect(0, 0, c.width, c.height);
-    ctx.drawImage(img, 0, 0, c.width, c.height);
-    c.toBlob((b) => b && trigger(URL.createObjectURL(b), name + ".png"), "image/png");
-  };
-  img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(s);
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      const c = document.createElement("canvas");
+      c.width = W * scale;
+      c.height = H * scale;
+      const ctx = c.getContext("2d")!;
+      ctx.fillStyle = "#fff";
+      ctx.fillRect(0, 0, c.width, c.height);
+      ctx.drawImage(img, 0, 0, c.width, c.height);
+      c.toBlob((b) => (b ? resolve(b) : reject(new Error("PNG を作れませんでした"))), "image/png");
+    };
+    img.onerror = () => reject(new Error("PNG を作れませんでした"));
+    img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(s);
+  });
+}
+
+export function downloadPng(svg: SVGSVGElement, name: string, scale = 2) {
+  svgToPng(svg, scale).then((b) => trigger(URL.createObjectURL(b), name + ".png"));
 }
 
 function trigger(url: string, filename: string) {

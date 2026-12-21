@@ -2,7 +2,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { api, AutoFeedback, AutoSystem, Choice, Diagram, DiagramResult, DiagramSnapshot, DiagramSpec, FinishedCheck, SpinPair } from "../api";
 import { AutoSystemCard, checkBadge, FeedbackList, FinishedCheckView } from "./AutoSystemCard";
 import { MULT, STATUS, statusLabel } from "../format";
-import EnergyDiagram, { downloadPng, downloadSvg } from "./EnergyDiagram";
+import EnergyDiagram from "./EnergyDiagram";
+import DiagramFrame from "./DiagramFrame";
 
 const HARTREE_FMT = (v: number | null | undefined) => (v === null || v === undefined ? "—" : (v < 0 ? "−" : "") + Math.abs(v).toFixed(6));
 const KCAL = (v: number | null | undefined) => (v === null || v === undefined ? "—" : (v < 0 ? "−" : "") + Math.abs(v).toFixed(1));
@@ -293,8 +294,6 @@ export default function ComparePage({ onOpenCalc, incoming, onIncomingUsed }: {
           <label className="small row-wrap" title="各段の下の名前（状態のラベル）をまとめて隠します。エネルギーの数値は残ります。名前は消えないので、チェックを入れ直せば戻ります">
             <input type="checkbox" checked={!spec.hideLabels} onChange={(e) => edit((s) => { const t = { ...s }; if (e.target.checked) delete t.hideLabels; else t.hideLabels = true; return t; })} />名前を表示
           </label>
-          <button type="button" onClick={() => svgRef.current && downloadSvg(svgRef.current, fname)}>SVG</button>
-          <button type="button" onClick={() => svgRef.current && downloadPng(svgRef.current, fname)}>PNG</button>
           <button type="button" onClick={exportJson} title="図の定義（どの計算をどう足すか）を保存。別のパソコンやブラウザ版で読み込めます">定義を保存</button>
           <label className="filebtn" title="保存した図の定義を読み込む">
             定義を読み込む
@@ -314,9 +313,13 @@ export default function ComparePage({ onOpenCalc, incoming, onIncomingUsed }: {
           ) : (
             <div className="muted small">完成形として保存したときの値と同じです。</div>
           ))}
-          {res && <EnergyDiagram ref={svgRef} res={res} title={cur.title} structs={spec.structs !== false} showH={!!spec.showH} labels={!spec.hideLabels} views={spec.states.map((x) => x.views)} offsets={spec.states.map((x) => x.offset)}
+          {res && (
+            <DiagramFrame res={res} svgRef={svgRef} fname={fname} views={spec.states.map((x) => x.views)} showH={!!spec.showH} structs={spec.structs !== false}>
+              <EnergyDiagram ref={svgRef} res={res} title={cur.title} structs={spec.structs !== false} showH={!!spec.showH} labels={!spec.hideLabels} views={spec.states.map((x) => x.views)} offsets={spec.states.map((x) => x.offset)}
             onView={(i, key, v) => setState(i, (x) => { const vs = { ...(x.views || {}) }; if (v) vs[key] = v; else delete vs[key]; x.views = vs; if (!Object.keys(vs).length) delete x.views; })}
-            onOffset={(i, o) => setState(i, (x) => { if (o) x.offset = o; else delete x.offset; })} />}
+            onOffset={(i, o) => setState(i, (x) => { if (o) x.offset = o; else delete x.offset; })} />
+            </DiagramFrame>
+          )}
           {res && spec.structs !== false && res.states.some((x) => x.structures?.length) && (
             <div className="muted small">構造は、ドラッグで回転 ・ Shift＋ドラッグで移動 ・ ダブルクリックで元の向きと位置に戻ります。</div>
           )}
