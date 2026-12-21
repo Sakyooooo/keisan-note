@@ -107,6 +107,37 @@ export type CalcDetail = CalcRow & {
   group: Group | null;
 };
 
+/** フォルダの一覧（分子＝グループごとの代表の値） */
+export type FolderGroup = {
+  id: number; name: string; confirmed: number; rule: string; n: number; n_orb: number;
+  rep: {
+    id: number; display_name: string; status: string; error_link: number | null; e_scf: number | null; g: number | null;
+    n_imag: number | null; lowest_freq: number | null; job_types: string[]; charge: number | null; multiplicity: number | null;
+    formula: string | null; main_basis: string | null; method: string | null;
+  } | null;
+  counts: Record<string, number>;
+  updated: number | null;
+};
+export type FolderData = { dir: string; groups: FolderGroup[] };
+
+/** 計算の key（フォルダ/名前）のフォルダ部分 */
+export const keyDir = (key: string) => {
+  const k = key.replace(/\\/g, "/");
+  const i = k.lastIndexOf("/");
+  return i < 0 ? "" : k.slice(0, i);
+};
+/** 図（の定義）がフォルダの計算でできているか：使う計算の半分以上がそのフォルダ（とその下）にある */
+export function specInFolder(spec: DiagramSpec, dir: string) {
+  const keys = new Set(spec.states.flatMap((s) => s.calcs));
+  if (!keys.size) return false;
+  let n = 0;
+  for (const k of keys) {
+    const d = keyDir(k);
+    if (d === dir || (dir !== "" && d.startsWith(dir + "/"))) n++;
+  }
+  return n > 0 && n * 2 >= keys.size;
+}
+
 export type GroupDetail = {
   group: Group;
   rows: CalcRow[];
@@ -231,6 +262,7 @@ export const api = {
   groups: () => get<Group[]>("/api/groups"),
   orbitals: () => get<OrbitalCalc[]>("/api/orbitals"),
   group: (id: number) => get<GroupDetail>(`/api/groups/${id}`),
+  folder: (dir: string) => get<FolderData>(`/api/folder?dir=${encodeURIComponent(dir)}`),
   calc: (id: number) => get<CalcDetail>(`/api/calcs/${id}`),
   todo: () => get<Todo>("/api/todo"),
   settings: () => get<Settings>("/api/settings"),

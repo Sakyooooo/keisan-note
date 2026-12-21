@@ -295,3 +295,26 @@ button.linklike:hover { text-decoration: underline; }
 .ediag-full .ediag, .ediag-frame:fullscreen .ediag { width: 100%; height: 100%; max-height: 100%; border: 0; }
 .viewer-msg { color: var(--ok); }
 .viewer-msg.err { color: var(--err); }
+
+/* フォルダの一覧 */
+.folder-panel { min-width: 0; }
+.folder-panel h1 { overflow-wrap: anywhere; }
+.folder-tools { padding-top: 10px; padding-bottom: 6px; gap: 8px; }
+.folder-tools input[type=search] { flex: 0 1 260px; height: 30px; }
+.folder-table tr.folder-row { cursor: pointer; }
+.folder-table tr.folder-row:hover td { background: #f6f7f3; }
+.folder-table tr.folder-row.sel td { background: #eef3f7; }
+.folder-table tr.folder-sec td { background: #f1f1ed; font-weight: 600; font-size: 12px; padding-top: 4px; padding-bottom: 4px; }
+.folder-table tr.folder-open > td { padding: 4px 6px 10px 22px; background: #fafaf8; }
+.folder-table tr.folder-open .card { box-shadow: none; border: 1px solid var(--line2); }
+.folder-table .dir-caret { display: inline-block; width: 1em; color: var(--muted); }
+/* 比較：フォルダから開いたときの提案 */
+.folder-suggest { margin: 0 0 4px; padding: 10px 14px 12px; border-bottom: 1px solid var(--line2); background: #f4f8fb; display: flex; flex-direction: column; gap: 6px; }
+.suggest-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.suggest-list li { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.suggest-list button { height: 28px; font-size: 12px; }
+.folder-table { table-layout: fixed; width: 100%; }
+.folder-table td, .folder-table th { overflow: hidden; text-overflow: ellipsis; }
+.folder-table td.name { white-space: nowrap; }
+.folder-table tr.folder-open > td { overflow: visible; white-space: normal; }
+.folder-table tr.folder-open .lineage { min-width: 0; }
