@@ -8,6 +8,8 @@ import TodoPage from "./components/TodoPage";
 import ComparePage from "./components/ComparePage";
 import ScreeningPage from "./components/ScreeningPage";
 import Tour, { TOUR_KEY, TOUR_STEPS } from "./components/Tour";
+import LabelEdit, { MarkDot } from "./components/LabelEdit";
+import { labelId, useLabels } from "./labels";
 
 type View = "lineage" | "todo" | "compare" | "screen";
 
@@ -54,6 +56,7 @@ export default function App() {
   const [tour, setTour] = useState(false);
   // 真ん中に一覧を出しているフォルダと、その中で系譜を開いている分子
   const [folder, setFolder] = useState<string | null>(init.folder);
+  const { labels, save: saveLabel } = useLabels();
   const [fdata, setFdata] = useState<FolderData | null>(null);
   const [floading, setFloading] = useState(false);
   const [openG, setOpenG] = useState<number | null>(init.group);
@@ -240,17 +243,25 @@ export default function App() {
       <div className="body">
         <nav className="side" aria-label="分子グループ" data-tour="side">
           <div className="side-label">フォルダ</div>
-          {foldersOf(groups).map((f) => (
-            <a key={"d:" + f.dir} href="#" className={`side-item side-dir ${f.dir === folder && view === "lineage" ? "on" : ""}`}
-              title={`${f.dir || "（読み込んだフォルダの直下）"}：分子 ${f.n} ・ 計算 ${f.calcs}`}
-              onClick={(e) => { e.preventDefault(); pickFolder(f.dir); }}>
-              <span>
-                {f.dir || "（直下）"}
-                {f.orb ? <span className="pill orb tiny" title={`軌道（cube）がある計算 ${f.orb} 件`}>軌道</span> : null}
-              </span>
-              <span className="mono muted small" title={`分子 ${f.n} ・ 計算 ${f.calcs}`}>{f.n}</span>
-            </a>
-          ))}
+          {foldersOf(groups).map((f) => {
+            const l = labels[labelId.dir(f.dir)];
+            const orig = f.dir || "（直下）";
+            return (
+              <div key={"d:" + f.dir} className={`side-item side-dir ${f.dir === folder && view === "lineage" ? "on" : ""}`}>
+                <a href="#" className="side-dir-link"
+                  title={`${l?.name ? l.name + "：" : ""}${f.dir || "（読み込んだフォルダの直下）"}：分子 ${f.n} ・ 計算 ${f.calcs}`}
+                  onClick={(e) => { e.preventDefault(); pickFolder(f.dir); }}>
+                  <span className="side-dir-name">
+                    <MarkDot mark={l?.mark} />
+                    {l?.name ? <>{l.name}<span className="mono muted orig">{orig}</span></> : orig}
+                    {f.orb ? <span className="pill orb tiny" title={`軌道（cube）がある計算 ${f.orb} 件`}>軌道</span> : null}
+                  </span>
+                  <span className="mono muted small" title={`分子 ${f.n} ・ 計算 ${f.calcs}`}>{f.n}</span>
+                </a>
+                <LabelEdit value={l} original={orig} what="フォルダ" onSave={(v) => saveLabel(labelId.dir(f.dir), v)} />
+              </div>
+            );
+          })}
           {orbs.length > 0 && (
             <>
               <div className="side-label">軌道（HOMO・LUMO の cube）</div>
@@ -290,7 +301,8 @@ export default function App() {
             <TodoPage onOpenCalc={(id) => openCalc(id)} />
           ) : view === "compare" ? (
             <ComparePage onOpenCalc={(id) => openCalc(id)} incoming={incoming} onIncomingUsed={() => setIncoming(null)}
-              folder={compareDir} onClearFolder={() => setCompareDir(null)} />
+              folder={compareDir} folderName={compareDir !== null ? labels[labelId.dir(compareDir)]?.name : undefined}
+              onClearFolder={() => setCompareDir(null)} />
           ) : view === "screen" ? (
             <ScreeningPage onOpenCalc={(id) => openCalc(id)}
               onDiagram={(a) => { setIncoming({ title: a.title, spec: structuredClone(a.spec) }); setView("compare"); }} />
@@ -299,7 +311,8 @@ export default function App() {
               {folder !== null ? (
                 <FolderPanel data={fdata} loading={floading} openId={openG} gd={gd} selected={calcId}
                   onToggle={toggleGroup} onSelect={(id) => setCalcId(id)} onChanged={(g) => loadAll(g ?? groupId)}
-                  onCompare={() => { setCompareDir(folder); setView("compare"); }} />
+                  onCompare={() => { setCompareDir(folder); setView("compare"); }}
+                  labels={labels} onLabel={saveLabel} />
               ) : gd ? (
                 <LineagePanel key={gd.group.id + ":" + gd.group.name} data={gd} selected={calcId} onSelect={(id) => setCalcId(id)}
                   onChanged={(g) => loadAll(g ?? groupId)} />
