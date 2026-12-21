@@ -269,3 +269,8 @@ td.num, th.num { text-align: right; }
 .saved-list li.on button { font-weight: 700; }
 button.linklike { background: none; border: none; padding: 0; color: var(--link); cursor: pointer; text-align: left; font: inherit; }
 button.linklike:hover { text-decoration: underline; }
+
+/* 左の一覧：フォルダで折りたたむ */
+.side-dir { font-weight: 600; }
+.side-dir .dir-caret { display: inline-block; width: 14px; color: var(--muted); }
+.side-item.in-dir { padding-left: 24px; }
