@@ -19,6 +19,18 @@ function readHash() {
   };
 }
 
+/** 左の一覧用に、グループをフォルダごとにまとめる。フォルダが1つだけなら見出しなし（dir=null）で並べる */
+function groupsByFolder(groups: Group[]): [string | null, Group[]][] {
+  const m = new Map<string, Group[]>();
+  groups.forEach((g) => {
+    const d = g.folder ?? "";
+    if (!m.has(d)) m.set(d, []);
+    m.get(d)!.push(g);
+  });
+  if (m.size <= 1) return [[null, groups]];
+  return [...m.entries()].sort((a, b) => a[0].localeCompare(b[0], "ja"));
+}
+
 export default function App() {
   const init = readHash();
   const [status, setStatus] = useState<Status | null>(null);
@@ -36,6 +48,22 @@ export default function App() {
   const [orbs, setOrbs] = useState<OrbitalCalc[]>([]);
   const [err, setErr] = useState<string | null>(null);
   const [tour, setTour] = useState(false);
+  // 左の「分子」一覧で開いているフォルダ（ブラウザに覚えておく）
+  const [openDirs, setOpenDirs] = useState<Set<string>>(() => {
+    try {
+      return new Set(JSON.parse(localStorage.getItem("keisan-note-open-folders") || "[]"));
+    } catch {
+      return new Set();
+    }
+  });
+  const toggleDir = (d: string) =>
+    setOpenDirs((cur) => {
+      const n = new Set(cur);
+      if (n.has(d)) n.delete(d);
+      else n.add(d);
+      localStorage.setItem("keisan-note-open-folders", JSON.stringify([...n]));
+      return n;
+    });
 
   const loadAll = useCallback(async (preferGroup?: number | null) => {
     try {
@@ -179,17 +207,33 @@ export default function App() {
       <div className="body">
         <nav className="side" aria-label="分子グループ" data-tour="side">
           <div className="side-label">分子</div>
-          {groups.map((g) => (
-            <a key={g.id} href="#" className={`side-item ${g.id === groupId && view === "lineage" ? "on" : ""}`}
-              onClick={(e) => { e.preventDefault(); pickGroup(g.id); }}>
-              <span>
-                {g.name}
-                {!g.confirmed && <span className="auto" title={`自動推定：${g.rule}`}>推定</span>}
-                {g.n_orb ? <span className="pill orb tiny" title={`軌道（cube）がある計算 ${g.n_orb} 件`}>軌道</span> : null}
-              </span>
-              <span className="mono muted small">{g.n}</span>
-            </a>
-          ))}
+          {groupsByFolder(groups).map(([dir, gs]) => {
+            const item = (g: Group) => (
+              <a key={g.id} href="#" className={`side-item ${dir !== null ? "in-dir" : ""} ${g.id === groupId && view === "lineage" ? "on" : ""}`}
+                onClick={(e) => { e.preventDefault(); pickGroup(g.id); }}>
+                <span>
+                  {g.name}
+                  {!g.confirmed && <span className="auto" title={`自動推定：${g.rule}`}>推定</span>}
+                  {g.n_orb ? <span className="pill orb tiny" title={`軌道（cube）がある計算 ${g.n_orb} 件`}>軌道</span> : null}
+                </span>
+                <span className="mono muted small">{g.n}</span>
+              </a>
+            );
+            if (dir === null) return gs.map(item);
+            const hasCur = gs.some((g) => g.id === groupId);
+            const open = openDirs.has(dir) || (hasCur && view === "lineage");
+            const nCalc = gs.reduce((a, g) => a + g.n, 0);
+            return (
+              <div key={"d:" + dir}>
+                <a href="#" className={`side-item side-dir ${hasCur && !open ? "on" : ""}`} aria-expanded={open} title={dir || "（読み込んだフォルダの直下）"}
+                  onClick={(e) => { e.preventDefault(); toggleDir(dir); }}>
+                  <span><span className="dir-caret">{open ? "▾" : "▸"}</span>{dir || "（直下）"}</span>
+                  <span className="mono muted small" title={`${gs.length} グループ ・ 計算 ${nCalc} 件`}>{gs.length}</span>
+                </a>
+                {open && gs.map(item)}
+              </div>
+            );
+          })}
           {orbs.length > 0 && (
             <>
               <div className="side-label">軌道（HOMO・LUMO の cube）</div>

@@ -12,7 +12,7 @@ export type Status = {
   todo: { squid_log: number; incomplete: number; error: number; cleanup: number; parse_errors: number };
 };
 
-export type Group = { id: number; gkey: string; name: string; rule: string; confirmed: number; user_group_id: number | null; n: number; n_orb?: number };
+export type Group = { id: number; gkey: string; name: string; rule: string; confirmed: number; user_group_id: number | null; n: number; n_orb?: number; folder?: string };
 export type OrbitalCalc = { id: number; display_name: string; group_id: number; group_name: string | null; orbitals: string[] };
 
 export type CalcRow = {

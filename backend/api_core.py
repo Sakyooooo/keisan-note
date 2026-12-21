@@ -177,12 +177,19 @@ def build_routes(st) -> Router:
         out = []
         orb = _orbitals(c)
         n_orb: dict[int, int] = {}
-        for cid, gid in c.execute("SELECT id, group_id FROM calculations"):
+        dirs: dict[int, dict[str, int]] = {}
+        for cid, gid, d in c.execute("SELECT id, group_id, dir FROM calculations"):
             if cid in orb:
                 n_orb[gid] = n_orb.get(gid, 0) + 1
+            dd = dirs.setdefault(gid, {})
+            k = (d or "").replace("\\", "/").strip("/")
+            dd[k] = dd.get(k, 0) + 1
         for g in c.execute("SELECT g.*, (SELECT COUNT(*) FROM calculations c WHERE c.group_id=g.id) n FROM groups g"):
             d = dict(g)
             d["n_orb"] = n_orb.get(d["id"], 0)
+            # 左の一覧をフォルダごとに折りたたむための、グループの計算がいちばん多いフォルダ
+            dd = dirs.get(d["id"]) or {"": 0}
+            d["folder"] = max(dd.items(), key=lambda kv: (kv[1], -len(kv[0])))[0]
             out.append(d)
         return out
 
