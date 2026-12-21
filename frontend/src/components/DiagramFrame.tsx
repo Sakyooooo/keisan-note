@@ -1,6 +1,6 @@
 import { ReactNode, useEffect, useRef, useState } from "react";
 import { DiagramResult } from "../api";
-import { downloadPng, downloadSvg, svgToPng } from "./EnergyDiagram";
+import { diagramHeight, DIAGRAM_W, downloadPng, downloadSvg, svgToPng, ViewBox } from "./EnergyDiagram";
 import { copyImage, diagramGlb } from "./export3d";
 import { downloadBytes } from "./glb";
 import { View } from "./molview";
@@ -8,12 +8,94 @@ import { View } from "./molview";
 /** エネルギー図のまわり：全画面表示と、Word に貼るための書き出し（画像のコピー・SVG・PNG・3D モデル .glb） */
 export default function DiagramFrame({ res, svgRef, fname, views, showH, structs, children }: {
   res: DiagramResult; svgRef: React.RefObject<SVGSVGElement>; fname: string;
-  views: (Record<string, View> | undefined)[]; showH: boolean; structs: boolean; children: ReactNode;
+  views: (Record<string, View> | undefined)[]; showH: boolean; structs: boolean;
+  /** 図を描く関数。width（横幅）と view（拡大の範囲）を受け取る */
+  children: (o: { width: number; view: ViewBox | null }) => ReactNode;
 }) {
   const box = useRef<HTMLDivElement>(null);
+  const body = useRef<HTMLDivElement>(null);
   // full：ブラウザの全画面（Fullscreen API）。使えないときは画面いっぱいの重ね表示（"css"）
   const [full, setFull] = useState<false | "api" | "css">(false);
   const [msg, setMsg] = useState<{ text: string; err?: boolean } | null>(null);
+  // 全画面での図の横幅（画面の縦横比に合わせる）と拡大（倍率と中心。図の単位）
+  const H = diagramHeight(res, structs);
+  const [bodySize, setBodySize] = useState<{ w: number; h: number } | null>(null);
+  const [zoom, setZoom] = useState<{ s: number; cx: number; cy: number }>({ s: 1, cx: 0, cy: 0 });
+  const width = full && bodySize && bodySize.h > 0
+    ? Math.max(DIAGRAM_W, Math.min(DIAGRAM_W * 3, Math.round((H * bodySize.w) / bodySize.h)))
+    : DIAGRAM_W;
+  const clampView = (s: number, cx: number, cy: number): ViewBox | null => {
+    if (s <= 1.0001) return null;
+    const w = width / s, h = H / s;
+    const x = Math.max(0, Math.min(width - w, cx - w / 2));
+    const y = Math.max(0, Math.min(H - h, cy - h / 2));
+    return { x, y, w, h };
+  };
+  const view = full ? clampView(zoom.s, zoom.cx, zoom.cy) : null;
+  // 全画面を出入りしたら拡大を戻す
+  useEffect(() => { setZoom({ s: 1, cx: width / 2, cy: H / 2 }); }, [full]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!full || !body.current) return;
+    const el = body.current;
+    const ro = new ResizeObserver(() => setBodySize({ w: el.clientWidth, h: el.clientHeight }));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [full]);
+
+  /** 画面の位置（clientX, clientY）→ 図の座標 */
+  const toDiagram = (cx: number, cy: number) => {
+    const svg = svgRef.current;
+    if (!svg) return null;
+    const pt = svg.createSVGPoint();
+    pt.x = cx; pt.y = cy;
+    const m = svg.getScreenCTM();
+    if (!m) return null;
+    const p = pt.matrixTransform(m.inverse());
+    return { x: p.x, y: p.y };
+  };
+  const cur = () => view || { x: 0, y: 0, w: width, h: H };
+  const zoomAt = (factor: number, at?: { x: number; y: number } | null) => {
+    setZoom((z) => {
+      const s = Math.max(1, Math.min(8, z.s * factor));
+      const v = clampView(z.s, z.cx, z.cy) || { x: 0, y: 0, w: width, h: H };
+      const p = at || { x: v.x + v.w / 2, y: v.y + v.h / 2 };
+      // 指した点が画面の同じ場所に残るように中心をずらす
+      const nw = width / s, nh = H / s;
+      const fx = (p.x - v.x) / v.w, fy = (p.y - v.y) / v.h;
+      const nv = clampView(s, p.x - fx * nw + nw / 2, p.y - fy * nh + nh / 2);
+      return nv ? { s, cx: nv.x + nv.w / 2, cy: nv.y + nv.h / 2 } : { s: 1, cx: width / 2, cy: H / 2 };
+    });
+  };
+  // ホイールで拡大・縮小（全画面のときだけ。ページのスクロールは止める）
+  useEffect(() => {
+    const el = body.current;
+    if (!full || !el) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      zoomAt(Math.exp(-e.deltaY * 0.0015), toDiagram(e.clientX, e.clientY));
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }); // 毎回つなぎ直す（width・view が変わるため）
+  // 背景のドラッグで移動（構造の上のドラッグは回転なので、そちらが先に受け取る）
+  const pan = useRef<{ x0: number; y0: number; cx: number; cy: number; k: number } | null>(null);
+  const onDown = (e: React.PointerEvent) => {
+    if (!full || zoom.s <= 1 || e.defaultPrevented || e.button !== 0) return;
+    const r = svgRef.current?.getBoundingClientRect();
+    const v = cur();
+    if (!r) return;
+    // meet で縮めて表示しているので、縦横で小さいほうの比率
+    const k = Math.max(v.w / r.width, v.h / r.height);
+    pan.current = { x0: e.clientX, y0: e.clientY, cx: v.x + v.w / 2, cy: v.y + v.h / 2, k };
+    (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
+  };
+  const onMove = (e: React.PointerEvent) => {
+    const p = pan.current;
+    if (!p) return;
+    const nv = clampView(zoom.s, p.cx - (e.clientX - p.x0) * p.k, p.cy - (e.clientY - p.y0) * p.k);
+    if (nv) setZoom({ s: zoom.s, cx: nv.x + nv.w / 2, cy: nv.y + nv.h / 2 });
+  };
+  const onUp = () => { pan.current = null; };
 
   useEffect(() => {
     const onChange = () => { if (!document.fullscreenElement) setFull((f) => (f === "api" ? false : f)); };
@@ -88,9 +170,24 @@ export default function DiagramFrame({ res, svgRef, fname, views, showH, structs
             {res.states.map((s, i) => (s.structures?.length ? <option key={i} value={i}>{s.label || `段 ${i + 1}`}</option> : null))}
           </select>
         )}
+        {full && (
+          <>
+            <span className="ediag-sep" aria-hidden="true" />
+            <span className="seg" role="group" aria-label="拡大">
+              <button type="button" onClick={() => zoomAt(1 / 1.25)} disabled={zoom.s <= 1} title="縮小">−</button>
+              <button type="button" onClick={() => setZoom({ s: 1, cx: width / 2, cy: H / 2 })} title="全体を表示">{Math.round(zoom.s * 100)}%</button>
+              <button type="button" onClick={() => zoomAt(1.25)} disabled={zoom.s >= 8} title="拡大">＋</button>
+            </span>
+            <span className="muted small">ホイールで拡大・縮小、拡大中は背景をドラッグで移動</span>
+          </>
+        )}
         {msg && <span className={`ediag-msg small ${msg.err ? "err" : ""}`} role="status">{msg.text}</span>}
       </div>
-      <div className="ediag-body">{children}</div>
+      <div className={`ediag-body ${full && zoom.s > 1 ? "pannable" : ""} ${pan.current ? "panning" : ""}`} ref={body}
+        onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}
+        onDoubleClick={(e) => { if (full && !e.defaultPrevented && (e.target as Element).closest("g[style]") === null) setZoom({ s: 1, cx: width / 2, cy: H / 2 }); }}>
+        {children({ width, view })}
+      </div>
     </div>
   );
 }
