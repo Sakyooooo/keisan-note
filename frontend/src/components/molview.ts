@@ -86,33 +86,13 @@ export type Projected = {
   minX: number; maxX: number; minY: number; maxY: number;
 };
 
-/** 広がりの大きい 2 方向を画面に向け（いちばん平らに見える向き）、view の回転を足して投影する。 */
-export function project(atoms: Atom[], view: View = {}, showH = false): Projected {
-  const n = atoms.length;
+/** 画面座標への変換（重心を原点に、広がりの大きい 2 方向を画面に向け、view の回転を足す）。
+ *  返す関数は Å の座標を画面座標（x 右・y 下・z 奥。右手系）にする。 */
+export function frame(atoms: Atom[], view: View = {}): (p: number[]) => [number, number, number] {
+  const n = atoms.length || 1;
   const cen = [0, 0, 0];
   for (const a of atoms) { cen[0] += a[1] / n; cen[1] += a[2] / n; cen[2] += a[3] / n; }
   const P = atoms.map((a) => [a[1] - cen[0], a[2] - cen[1], a[3] - cen[2]]);
-
-  // 結合（共有結合半径の和 × 1.2 以内。金属まわりは geom.ts の limits）
-  const bonds: [number, number, boolean][] = [];
-  for (let i = 0; i < n; i++) {
-    for (let j = i + 1; j < n; j++) {
-      const ei = atoms[i][0], ej = atoms[j][0];
-      if (ei === "H" && ej === "H") continue;
-      const { bond, contact } = limits(ei, ej);
-      const dx = P[i][0] - P[j][0], dy = P[i][1] - P[j][1], dz = P[i][2] - P[j][2];
-      const d2 = dx * dx + dy * dy + dz * dz;
-      if (d2 < contact * contact && d2 > 0.16) bonds.push([i, j, d2 >= bond * bond]);
-    }
-  }
-  // 炭素にだけついた H は隠す（N–H・O–H・金属ヒドリドは残す）
-  const hide = new Set<number>();
-  if (!showH) {
-    const nb: number[][] = atoms.map(() => []);
-    for (const [i, j, weak] of bonds) if (!weak) { nb[i].push(j); nb[j].push(i); }
-    atoms.forEach((a, i) => { if (a[0] === "H" && nb[i].length > 0 && nb[i].every((j) => atoms[j][0] === "C")) hide.add(i); });
-  }
-
   // 主軸（H を除いた重原子で）
   const heavy = P.filter((_, i) => atoms[i][0] !== "H");
   const src = heavy.length >= 3 ? heavy : P;
@@ -127,16 +107,55 @@ export function project(atoms: Atom[], view: View = {}, showH = false): Projecte
     if (m3 < 0) ax[k] = ax[k].map((x) => -x);
   }
   ax[2] = cross(ax[0], ax[1]);
-
   const R = viewMat(view);
-  const pts: Projected["pts"] = [];
-  P.forEach((p, i) => {
-    if (hide.has(i)) return;
+  return (q: number[]) => {
+    const p = [q[0] - cen[0], q[1] - cen[1], q[2] - cen[2]];
     const u = [dot(p, ax[0]), -dot(p, ax[1]), -dot(p, ax[2])]; // 画面座標（x 右・y 下・z 奥。右手系のまま）
-    const x = R[0] * u[0] + R[1] * u[1] + R[2] * u[2];
-    const y = R[3] * u[0] + R[4] * u[1] + R[5] * u[2];
-    const z = R[6] * u[0] + R[7] * u[1] + R[8] * u[2];
-    pts.push({ el: atoms[i][0], x, y, z, i });
+    return [
+      R[0] * u[0] + R[1] * u[1] + R[2] * u[2],
+      R[3] * u[0] + R[4] * u[1] + R[5] * u[2],
+      R[6] * u[0] + R[7] * u[1] + R[8] * u[2],
+    ];
+  };
+}
+
+/** 結合（共有結合半径の和 × 1.2 以内。金属まわりは geom.ts の limits）。[i, j, 弱い接触か] */
+export function bondsOf(atoms: Atom[]): [number, number, boolean][] {
+  const n = atoms.length;
+  const bonds: [number, number, boolean][] = [];
+  for (let i = 0; i < n; i++) {
+    for (let j = i + 1; j < n; j++) {
+      const ei = atoms[i][0], ej = atoms[j][0];
+      if (ei === "H" && ej === "H") continue;
+      const { bond, contact } = limits(ei, ej);
+      const dx = atoms[i][1] - atoms[j][1], dy = atoms[i][2] - atoms[j][2], dz = atoms[i][3] - atoms[j][3];
+      const d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 < contact * contact && d2 > 0.16) bonds.push([i, j, d2 >= bond * bond]);
+    }
+  }
+  return bonds;
+}
+
+/** 炭素にだけついた H（隠す H）の番号。N–H・O–H・金属ヒドリドは残す */
+export function hiddenH(atoms: Atom[], bonds: [number, number, boolean][]): Set<number> {
+  const hide = new Set<number>();
+  const nb: number[][] = atoms.map(() => []);
+  for (const [i, j, weak] of bonds) if (!weak) { nb[i].push(j); nb[j].push(i); }
+  atoms.forEach((a, i) => { if (a[0] === "H" && nb[i].length > 0 && nb[i].every((j) => atoms[j][0] === "C")) hide.add(i); });
+  return hide;
+}
+
+/** 広がりの大きい 2 方向を画面に向け（いちばん平らに見える向き）、view の回転を足して投影する。 */
+export function project(atoms: Atom[], view: View = {}, showH = false, xf?: (p: number[]) => [number, number, number]): Projected {
+  const bonds = bondsOf(atoms);
+  const hide = showH ? new Set<number>() : hiddenH(atoms, bonds);
+  // xf を渡すと、主軸に合わせずにその変換で画面座標にする
+  const toScreen = xf || frame(atoms, view);
+  const pts: Projected["pts"] = [];
+  atoms.forEach((a, i) => {
+    if (hide.has(i)) return;
+    const [x, y, z] = toScreen([a[1], a[2], a[3]]);
+    pts.push({ el: a[0], x, y, z, i });
   });
   const idx = new Map(pts.map((p, k) => [p.i, k]));
   const vb = bonds.filter(([i, j]) => idx.has(i) && idx.has(j)).map(([i, j, w]) => [idx.get(i)!, idx.get(j)!, w] as [number, number, boolean]);

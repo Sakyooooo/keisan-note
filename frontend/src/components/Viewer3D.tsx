@@ -4,6 +4,8 @@ import { api, Atom } from "../api";
 import { Fchk, moName } from "../orbital/fchk";
 import { loadFchk, orbitalCube } from "../orbital/compute";
 import { angle, atomName, dihedral, dist } from "./geom";
+import { copyImage, dataUrlToBlob, ISO, NEG_COLOR, POS_COLOR, structureGlb } from "./export3d";
+import { downloadBytes, safeName } from "./glb";
 
 type Cube = { file_id: number; label: string; short?: string; spin?: string | null; somo?: boolean; size: number };
 
@@ -209,8 +211,8 @@ export default function Viewer3D({ atoms, cubes, source, fchk, title, picks: pic
         const m = v.addModel(data, "cube");
         m.setStyle({}, STYLE);
         makeClickable(m, v);
-        v.addVolumetricData(data, "cube", { isoval: 0.02, color: "#2563EB", opacity: 0.8 });
-        v.addVolumetricData(data, "cube", { isoval: -0.02, color: "#DC2626", opacity: 0.8 });
+        v.addVolumetricData(data, "cube", { isoval: ISO, color: POS_COLOR, opacity: 0.8 });
+        v.addVolumetricData(data, "cube", { isoval: -ISO, color: NEG_COLOR, opacity: 0.8 });
       }
       if (labels) {
         const ms = v.getModel();
@@ -274,6 +276,59 @@ export default function Viewer3D({ atoms, cubes, source, fchk, title, picks: pic
     return () => { window.removeEventListener("keydown", onKey); document.body.style.overflow = ""; };
   }, [full]);
 
+  const [msg, setMsg] = useState<{ text: string; err?: boolean } | null>(null);
+  useEffect(() => {
+    if (!msg) return;
+    const t = setTimeout(() => setMsg(null), msg.err ? 8000 : 3000);
+    return () => clearTimeout(t);
+  }, [msg]);
+
+  /** 今の表示の名前（ファイル名用）：構造なら「構造」、軌道なら HOMO などのボタン名 */
+  const modeName = () => {
+    if (mode === "structure") return "構造";
+    if (mode.startsWith("calc:") && head) {
+      const [, spin, ks] = mode.split(":");
+      return moName(head, spin as "alpha" | "beta", Number(ks));
+    }
+    const c = cubes.find((x) => String(x.file_id) === mode);
+    return c ? c.short || c.label.replace(/（.*）/, "") : "軌道";
+  };
+
+  // 画面の見たまま（向き・拡大）を白地の画像にしてコピー
+  const copyView = () => {
+    const v = viewer.current;
+    if (!v) return;
+    const png = new Promise<Blob>((resolve, reject) => {
+      try {
+        v.setBackgroundColor(0xffffff, 1);
+        v.render();
+        const url = v.pngURI();
+        v.setBackgroundColor(0xeef0f2, 1);
+        v.render();
+        resolve(dataUrlToBlob(url));
+      } catch (e) {
+        reject(e);
+      }
+    });
+    copyImage(png)
+      .then(() => setMsg({ text: "見えている向きのまま画像をコピーしました。Word で Ctrl+V（最大化してからコピーすると大きな画像になります）" }))
+      .catch((e) => setMsg({ text: `コピーできませんでした：${String((e as Error).message || e)}`, err: true }));
+  };
+
+  // 3D モデル（.glb）：構造（＋表示中の軌道の等値面 ±0.02）
+  const saveGlb = () => {
+    try {
+      const real = (atoms || []).filter((a) => a.el !== "Bq").map((a) => [a.el, a.x, a.y, a.z] as [string, number, number, number]);
+      const cube = mode === "structure" ? null : cubeCache.current[mode];
+      if (mode !== "structure" && !cube) { setMsg({ text: "軌道の表示が終わってからもう一度押してください", err: true }); return; }
+      const bytes = structureGlb(real, cube, viewer.current?.getView?.());
+      downloadBytes(bytes, `${safeName(title || source || "structure")}_${safeName(modeName())}.glb`);
+      setMsg({ text: "3D モデル（.glb）を保存しました。Word の「挿入 → 3D モデル → このデバイス」で読み込むと、文書の中で回せます" });
+    } catch (e) {
+      setMsg({ text: `3D モデルを作れませんでした：${String((e as Error).message || e)}`, err: true });
+    }
+  };
+
   if (glError) {
     return (
       <div className="viewer viewer-error" role="alert">
@@ -318,11 +373,16 @@ export default function Viewer3D({ atoms, cubes, source, fchk, title, picks: pic
         <button type="button" className={labels ? "on" : ""} onClick={() => setLabels(!labels)}>
           原子番号
         </button>
+        <button type="button" onClick={copyView} disabled={!!busy || (!atoms && mode === "structure")}
+          title="見えている向きのまま、白地の画像としてコピーします。Word・PowerPoint で Ctrl+V">画像をコピー</button>
+        <button type="button" onClick={saveGlb} disabled={!!busy || (!atoms && mode === "structure")}
+          title="構造（軌道を表示中なら等値面も）を、見えている向きのまま 3D モデル（.glb）で保存します。Word の「挿入 → 3D モデル」で、文書の中でマウスで回せます">3D (.glb)</button>
         {source && <span className="viewer-src">{source}</span>}
         <button type="button" className="viewer-max" onClick={() => setFull(!full)} title={full ? "元の大きさに戻す（Esc）" : "画面いっぱいに表示"}>
           {full ? "元に戻す（Esc）" : "⛶ 最大化"}
         </button>
       </div>
+      {msg && <div className={`viewer-msg small ${msg.err ? "err" : ""}`} role="status">{msg.text}</div>}
       {atoms && atoms.length > 0 && (
         <div className="measure" aria-live="polite">
           {picks.length === 0 ? (
