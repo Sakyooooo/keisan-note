@@ -74,7 +74,7 @@ textarea { width: 100%; border: 1px solid #d6d6d0; border-radius: 6px; padding: 
 .side-item { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 7px 10px; border-radius: 6px; font-size: 13px; color: var(--text); text-decoration: none; }
 .side-item:hover { background: #ececE7; color: var(--text); }
 .side-item.on { background: var(--fchk-bg); font-weight: 600; }
-.auto { font-size: 10px; color: var(--muted); border: 1px solid #d6d6d0; border-radius: 8px; padding: 0 5px; margin-left: 6px; font-weight: 400; }
+.auto { display: inline-block; white-space: nowrap; font-size: 10px; color: var(--muted); border: 1px solid #d6d6d0; border-radius: 8px; padding: 0 5px; margin-left: 6px; font-weight: 400; }
 .folder-note { font-size: 12px; margin: 2px 4px; }
 .main { flex: 1 1 auto; min-width: 0; padding: 14px; }
 .split { display: flex; flex-wrap: wrap; gap: 14px; align-items: flex-start; }
@@ -315,9 +315,39 @@ button.linklike:hover { text-decoration: underline; }
 .suggest-list button { height: 28px; font-size: 12px; }
 .folder-table { table-layout: fixed; width: 100%; }
 .folder-table td, .folder-table th { overflow: hidden; text-overflow: ellipsis; }
-.folder-table td.name { white-space: nowrap; }
+
 .folder-table tr.folder-open > td { overflow: visible; white-space: normal; }
 .folder-table tr.folder-open .lineage { min-width: 0; }
 .ediag-body.pannable { cursor: grab; }
 .ediag-body.pannable:active { cursor: grabbing; }
 .ediag-full .ediag-body, .ediag-frame:fullscreen .ediag-body { overflow: hidden; touch-action: none; }
+/* 自分で付ける名前と目印 */
+.mark-dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; vertical-align: -1px; flex: 0 0 auto; }
+.lbl-name { font-weight: 600; }
+.orig { margin-left: 6px; font-weight: 400; overflow-wrap: anywhere; }
+.side-dir .orig { display: block; margin-left: 0; font-size: 11px; }
+.side-dir-name { min-width: 0; overflow-wrap: anywhere; }
+.side-item.side-dir { padding: 0 4px 0 0; gap: 2px; }
+.side-dir-link { flex: 1 1 auto; min-width: 0; display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 7px 4px 7px 10px; color: inherit; text-decoration: none; }
+.side-dir-link:hover { color: inherit; }
+.label-edit { position: relative; display: inline-flex; flex: 0 0 auto; }
+.label-btn { height: 22px; min-width: 22px; padding: 0 4px; font-size: 12px; line-height: 20px; border: 1px solid transparent; background: transparent; color: var(--muted); border-radius: 5px; opacity: 0; cursor: pointer; }
+.label-btn.has, .label-btn[aria-expanded=true], .label-btn:focus-visible,
+.side-item:hover .label-btn, tr:hover .label-btn, .card-head .label-btn, .folder-sec .label-btn { opacity: 1; }
+.label-btn:hover { border-color: var(--line); background: #fff; color: var(--text); }
+.label-pop { position: absolute; z-index: 40; top: 26px; right: 0; width: 260px; padding: 10px; background: #fff; border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 24px rgba(0,0,0,.14); display: flex; flex-direction: column; gap: 8px; white-space: normal; font-weight: 400; cursor: default; text-align: left; overflow-wrap: anywhere; }
+.label-pop input[type=text] { width: 100%; height: 30px; }
+.mark-pick { display: flex; gap: 6px; flex-wrap: wrap; }
+.mark-sw { width: 22px; height: 22px; min-width: 0; padding: 0; border-radius: 50%; border: 2px solid #fff; box-shadow: 0 0 0 1px var(--line); cursor: pointer; }
+.mark-sw.on { box-shadow: 0 0 0 2px var(--text); }
+.mark-sw.none { background: #fff; color: var(--muted); font-size: 12px; line-height: 18px; }
+.label-actions { gap: 6px; }
+.label-actions button { height: 28px; font-size: 12px; }
+/* 長い名前は「…」で切らずに折り返す */
+.folder-table th { white-space: normal; overflow: visible; }
+.folder-table td.name, .folder-table tr.folder-sec td { white-space: normal; overflow: visible; }
+.folder-table .name-in { display: flex; align-items: flex-start; gap: 4px; }
+.folder-table .name-txt { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.folder-table tr.folder-sec .label-btn { font-weight: 400; }
+.folder-panel .card-head h1 { flex: 0 1 auto; }
+.folder-panel .table-wrap { overflow: visible; }

@@ -36,10 +36,12 @@ function blankSpec(): DiagramSpec {
   return { states: [{ label: "出発", calcs: [] }], qty: "G", std1M: true, notes: [] };
 }
 
-export default function ComparePage({ onOpenCalc, incoming, onIncomingUsed, folder = null, onClearFolder }: {
+export default function ComparePage({ onOpenCalc, incoming, onIncomingUsed, folder = null, folderName, onClearFolder }: {
   onOpenCalc: (id: number) => void;
   /** フォルダの一覧の「比較」から開いたときのフォルダ。そのフォルダで作れる図を上に提案する */
   folder?: string | null;
+  /** フォルダに自分で付けた名前 */
+  folderName?: string;
   onClearFolder?: () => void;
   /** ほかのタブ（スクリーニング）から開く反応。あれば新しい図として開く */
   incoming?: { title: string; spec: DiagramSpec } | null;
@@ -257,7 +259,7 @@ export default function ComparePage({ onOpenCalc, incoming, onIncomingUsed, fold
         {folder !== null && (
           <div className="folder-suggest" role="region" aria-label="このフォルダで作れるエネルギー図">
             <div className="row-wrap">
-              <strong>フォルダ <span className="mono">{folder || "（直下）"}</span> で作れるエネルギー図</strong>
+              <strong>フォルダ {folderName ? <>{folderName}（<span className="mono">{folder || "直下"}</span>）</> : <span className="mono">{folder || "（直下）"}</span>} で作れるエネルギー図</strong>
               <div className="grow" />
               <button type="button" className="mini" onClick={onClearFolder}>閉じて全部の反応を見る</button>
             </div>

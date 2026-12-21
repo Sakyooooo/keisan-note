@@ -2,6 +2,8 @@ import { Fragment, useMemo, useState } from "react";
 import { FolderData, FolderGroup, GroupDetail } from "../api";
 import { charge, jobKind, STATUS, statusLabel } from "../format";
 import LineagePanel from "./LineagePanel";
+import LabelEdit, { MarkDot } from "./LabelEdit";
+import { Label, labelId, Labels, MARKS } from "../labels";
 
 /** 名前の頭（最初の「_」より前）。abc_TS → abc、abc2_int → abc2。「_」がなければ見出しなし */
 const prefixOf = (name: string, depth = 1) => {
@@ -41,8 +43,11 @@ const E6 = (v: number) => (v < 0 ? "−" : "") + Math.abs(v).toFixed(6);
 const DAY = (t: number) => { const d = new Date(t * 1000); return `${d.getMonth() + 1}/${d.getDate()}`; };
 
 /** フォルダの一覧：分子（グループ）ごとに 1 行。行を押すとその場で系譜が開く */
-export default function FolderPanel({ data, loading, openId, gd, selected, onToggle, onSelect, onChanged, onCompare }: {
+export default function FolderPanel({ data, loading, openId, gd, selected, onToggle, onSelect, onChanged, onCompare, labels, onLabel }: {
   data: FolderData | null; loading: boolean;
+  /** 自分で付けた名前と目印 */
+  labels: Labels;
+  onLabel: (id: string, l: Label) => void;
   /** 開いている分子（グループ） */
   openId: number | null; gd: GroupDetail | null;
   selected: number | null;
@@ -53,14 +58,23 @@ export default function FolderPanel({ data, loading, openId, gd, selected, onTog
 }) {
   const [q, setQ] = useState("");
   const [sort, setSort] = useState<Sort>("name");
+  const [markF, setMarkF] = useState("");
   const groups = data?.groups || [];
+  const dir = data?.dir ?? "";
+  const lg = (g: FolderGroup) => labels[labelId.group(dir, g.name)];
+  // このフォルダで使っている目印（絞り込みのボタンに出す）
+  const marksHere = useMemo(() => MARKS.filter((m) => groups.some((g) => lg(g)?.mark === m.id)),
+    [groups, labels, dir]); // eslint-disable-line react-hooks/exhaustive-deps
+  const mf = marksHere.some((m) => m.id === markF) ? markF : "";
   const shown = useMemo(() => {
     const t = q.trim().toLowerCase();
-    const gs = t ? groups.filter((g) => g.name.toLowerCase().includes(t) || (g.rep?.display_name || "").toLowerCase().includes(t)) : groups.slice();
+    let gs = t ? groups.filter((g) => g.name.toLowerCase().includes(t) || (g.rep?.display_name || "").toLowerCase().includes(t)
+      || (lg(g)?.name || "").toLowerCase().includes(t)) : groups.slice();
+    if (mf) gs = gs.filter((g) => lg(g)?.mark === mf);
     if (sort === "updated") gs.sort((a, b) => (b.updated || 0) - (a.updated || 0));
     else gs.sort((a, b) => a.name.localeCompare(b.name, "ja", { numeric: true }));
     return gs;
-  }, [groups, q, sort]);
+  }, [groups, q, sort, mf, labels, dir]); // eslint-disable-line react-hooks/exhaustive-deps
   // 名前の頭ごとの小見出し（名前順で、頭が 2 種類以上あるときだけ）
   const sections = useMemo(() => {
     if (sort !== "name") return [["", shown]] as [string, FolderGroup[]][];
@@ -70,21 +84,46 @@ export default function FolderPanel({ data, loading, openId, gd, selected, onTog
   const nCalc = groups.reduce((a, g) => a + g.n, 0);
   const nTodo = groups.reduce((a, g) => a + (g.counts.error || 0) + (g.counts.incomplete || 0), 0);
   const title = data ? data.dir || "（読み込んだフォルダの直下）" : "";
+  const ld = labels[labelId.dir(dir)];
+
+  /** 小見出し：自分の名前があればそれ、なければ名前の頭（「abc_」で始まる分子） */
+  const secHead = (p: string, n: number) => {
+    const ls = p ? labels[labelId.sec(dir, p)] : undefined;
+    return (
+      <div className="name-in">
+        <span className="name-txt">
+          <MarkDot mark={ls?.mark} />
+          {ls?.name ? <>{ls.name} <span className="mono muted orig">{p}_</span></>
+            : p ? <><span className="mono">{p}_</span><span className="muted"> で始まる分子</span></> : "その他"}
+          <span className="muted"> {n} 件</span>
+        </span>
+        {p && <LabelEdit value={ls} original={`${p}_ で始まる分子`} what="まとまり" onSave={(v) => onLabel(labelId.sec(dir, p), v)} />}
+      </div>
+    );
+  };
 
   const row = (g: FolderGroup) => {
     const r = g.rep;
     const st = r ? STATUS[r.status] || STATUS.no_log : null;
     const open = g.id === openId;
+    const l = lg(g);
     const others = Object.entries(g.counts).filter(([k]) => k !== "normal");
     return (
       <Fragment key={g.id}>
         <tr className={`folder-row ${open ? "sel" : ""}`} onClick={() => onToggle(g.id)} tabIndex={0} aria-expanded={open}
           onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onToggle(g.id); } }}>
-          <td className="mono name">
-            <span className="dir-caret">{open ? "▾" : "▸"}</span>
-            {g.name}
-            {!g.confirmed && <span className="auto" title={`自動推定：${g.rule}`}>推定</span>}
-            {g.n_orb ? <span className="pill orb tiny" title={`軌道（cube）がある計算 ${g.n_orb} 件`}>軌道</span> : null}
+          <td className="name" title={l?.name ? `${l.name}（${g.name}）` : g.name}>
+            <div className="name-in">
+              <span className="dir-caret">{open ? "▾" : "▸"}</span>
+              <span className="name-txt">
+                <MarkDot mark={l?.mark} />
+                {l?.name ? <span className="lbl-name">{l.name}</span> : <span className="mono">{g.name}</span>}
+                {!g.confirmed && <span className="auto" title={`自動推定：${g.rule}`}>推定</span>}
+                {g.n_orb ? <span className="pill orb tiny" title={`軌道（cube）がある計算 ${g.n_orb} 件`}>軌道</span> : null}
+                {l?.name && <span className="mono small muted orig">{g.name}</span>}
+              </span>
+              <LabelEdit value={l} original={g.name} onSave={(v) => onLabel(labelId.group(dir, g.name), v)} />
+            </div>
           </td>
           <td className="num mono small">{g.n}</td>
           <td className="small">{r ? <>{jobKind(r.job_types)}<span className="muted"> ・ {charge(r.charge)} / {r.multiplicity ?? "?"}</span></> : "—"}</td>
@@ -126,7 +165,11 @@ export default function FolderPanel({ data, loading, openId, gd, selected, onTog
   return (
     <section className="card lineage folder-panel" data-tour="lineage">
       <div className="card-head">
-        <h1 className="mono" title={title}>{title}</h1>
+        <h1 title={title}>
+          <MarkDot mark={ld?.mark} />
+          {ld?.name ? <>{ld.name} <span className="mono small muted">{title}</span></> : <span className="mono">{title}</span>}
+        </h1>
+        {data && <LabelEdit value={ld} original={title} what="フォルダ" onSave={(v) => onLabel(labelId.dir(dir), v)} />}
         <span className="muted small">
           分子 {groups.length} ・ 計算 {nCalc}{nTodo ? ` ・ エラー/未完了 ${nTodo}` : ""}
         </span>
@@ -143,7 +186,18 @@ export default function FolderPanel({ data, loading, openId, gd, selected, onTog
           <button type="button" className={sort === "name" ? "on" : ""} onClick={() => setSort("name")}>名前順</button>
           <button type="button" className={sort === "updated" ? "on" : ""} onClick={() => setSort("updated")}>更新順</button>
         </div>
-        {q && <span className="muted small">{shown.length} / {groups.length} 件</span>}
+        {marksHere.length > 0 && (
+          <div className="seg" role="group" aria-label="目印で絞り込む">
+            <button type="button" className={mf ? "" : "on"} onClick={() => setMarkF("")}>目印：すべて</button>
+            {marksHere.map((m) => (
+              <button key={m.id} type="button" className={mf === m.id ? "on" : ""} onClick={() => setMarkF(mf === m.id ? "" : m.id)}
+                title={`目印「${m.label}」の分子だけ`} aria-label={`目印 ${m.label} だけ`}>
+                <span className="mark-dot" style={{ background: m.color }} />
+              </button>
+            ))}
+          </div>
+        )}
+        {(q || mf) && <span className="muted small">{shown.length} / {groups.length} 件</span>}
       </div>
       {loading && !data ? (
         <p className="pad muted">読み込み中…</p>
@@ -151,13 +205,13 @@ export default function FolderPanel({ data, loading, openId, gd, selected, onTog
         <div className="table-wrap">
           <table className="folder-table">
             <colgroup>
-              <col style={{ width: "29%" }} /><col style={{ width: "6%" }} /><col style={{ width: "14%" }} />
-              <col style={{ width: "21%" }} /><col style={{ width: "16%" }} /><col style={{ width: "7%" }} /><col style={{ width: "7%" }} />
+              <col /><col style={{ width: "52px" }} /><col style={{ width: "15%" }} />
+              <col style={{ width: "20%" }} /><col style={{ width: "124px" }} /><col style={{ width: "64px" }} /><col style={{ width: "58px" }} />
             </colgroup>
             <thead>
               <tr>
                 <th>分子</th>
-                <th className="num">計算</th>
+                <th className="num" title="この分子の計算の数">計算</th>
                 <th>代表の計算</th>
                 <th>状態</th>
                 <th className="num" title="G がない計算は E(SCF)（E と表示）">G / Hartree</th>
@@ -169,7 +223,7 @@ export default function FolderPanel({ data, loading, openId, gd, selected, onTog
               {sections.map(([p, gs]) => (
                 <Fragment key={"s:" + p}>
                   {sections.length > 1 && (
-                    <tr className="folder-sec"><td colSpan={7}>{p ? `${p}_ …` : "その他"}<span className="muted small"> {gs.length}</span></td></tr>
+                    <tr className="folder-sec"><td colSpan={7}>{secHead(p, gs.length)}</td></tr>
                   )}
                   {gs.map(row)}
                 </Fragment>
