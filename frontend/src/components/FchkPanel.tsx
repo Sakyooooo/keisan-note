@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
 import { api, FchkInfo, FchkResult } from "../api";
 import { bytes } from "../format";
+import { IS_WEB, moldenToFchk } from "../web/host";
 
-/** ORCA の計算を .fchk に変換する欄（orca_2mkl → Multiwfn）。ブラウザ版はコマンドの表示だけ。 */
+/** ORCA の計算を .fchk に変換する欄。ローカル版は保存先フォルダに書き、ブラウザ版はブラウザの中で変換してダウンロードする。 */
 export default function FchkPanel({ calcId }: { calcId: number }) {
   const [info, setInfo] = useState<FchkInfo | null>(null);
   const [busy, setBusy] = useState(false);
@@ -21,8 +22,32 @@ export default function FchkPanel({ calcId }: { calcId: number }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [calcId]);
 
+  const [webBusy, setWebBusy] = useState<string | null>(null);
   if (err) return null;
   if (!info) return null;
+
+  /** ブラウザ版：molden をこのブラウザの中で .fchk にして、ダウンロードする（計算フォルダには書かない） */
+  const runWeb = async () => {
+    if (!info.molden) return;
+    setRes(null);
+    setWebBusy("準備中…");
+    try {
+      const t0 = Date.now();
+      const r = await moldenToFchk(info.molden.id, info.name, info.charge ?? null, setWebBusy);
+      const blob = new Blob([r.data], { type: "application/octet-stream" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `${info.name}.fchk`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+      const sec = Math.round((Date.now() - t0) / 100) / 10;
+      setRes({ ok: true, message: `${info.name}.fchk を作ってダウンロードしました（${bytes(r.data.length)}、${sec} 秒）。${r.note || ""}` });
+    } catch (e) {
+      setRes({ ok: false, message: "変換できませんでした：" + String((e as Error).message || e) });
+    } finally {
+      setWebBusy(null);
+    }
+  };
 
   const src = info.molden || info.gbw;
   const t = info.tools;
@@ -53,7 +78,7 @@ export default function FchkPanel({ calcId }: { calcId: number }) {
       <div className="label">.fchk に変換（GaussView で開く用）</div>
       <p className="small muted">
         {info.name}.molden.input から {info.name}.fchk を作ります（計算ノートの中で変換するので Multiwfn は不要）。
-        .gbw しかないときは orca_2mkl で .molden.input を作ってから変換します。計算フォルダには何も書きません。
+        {IS_WEB ? "" : ".gbw しかないときは orca_2mkl で .molden.input を作ってから変換します。"}計算フォルダには何も書きません。
       </p>
       <div className="small">
         元のファイル：
@@ -118,10 +143,30 @@ export default function FchkPanel({ calcId }: { calcId: number }) {
             </div>
           )}
         </>
+      ) : IS_WEB ? (
+        <div className="small col" style={{ padding: 0, gap: 6 }}>
+          {info.molden ? (
+            <p className="muted">
+              このブラウザの中で変換して、できた {info.name}.fchk をダウンロードします（ファイルはどこにも送りません）。
+              初回は変換の部品（約 15 MB）を読み込むので少し時間がかかります。
+            </p>
+          ) : (
+            <p className="muted">
+              ブラウザ版は .gbw からは変換できません。SQUID で <code className="mono">{info.commands.squid}</code> を実行して{" "}
+              {info.name}.molden.input を取ってきて、フォルダを読み直してください。
+            </p>
+          )}
+          <div className="row-wrap">
+            <button type="button" disabled={!info.molden || !!webBusy} onClick={runWeb}>
+              {webBusy ? "変換中…" : ".fchk に変換してダウンロード"}
+            </button>
+            {webBusy && <span className="muted small">{webBusy}</span>}
+          </div>
+          {res && <div className={`note ${res.ok ? "" : "note-err"}`}>{res.message}</div>}
+        </div>
       ) : (
         <div className="small">
           <p className="muted">
-            ブラウザ版では変換できません。ローカル版の計算ノート（keisan-note.bat）で開くと、ボタン1つで変換できます。
             .gbw しかないときは、SQUID で <code className="mono">{info.commands.squid}</code> を実行して {info.name}.molden.input を取ってきてください。
           </p>
         </div>

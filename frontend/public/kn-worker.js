@@ -236,6 +236,40 @@ async function doScan({ entries }) {
   }
 }
 
+// ORCA の molden → .fchk。numpy と IOData は変換のときだけ読み込む（約 15 MB。2 回目からはブラウザのキャッシュ）
+let fchkReady = null;
+async function toFchk({ molden, name, charge }) {
+  await boot();
+  if (!fchkReady) {
+    fchkReady = (async () => {
+      post({ type: "progress", stage: "fchk", phase: "変換の部品（numpy・IOData）を読み込み中…" });
+      await py.loadPackage(["numpy", "attrs"]);
+      await py.loadPackage(BASE + "pyodide/qc_iodata-1.0.1-py3-none-any.whl");
+    })();
+    fchkReady.catch(() => (fchkReady = null));
+  }
+  await fchkReady;
+  post({ type: "progress", stage: "fchk", phase: "変換中…（原子や基底関数が多いと数分かかります）" });
+  const dir = "/tmp/fchk";
+  py.FS.mkdirTree(dir);
+  const src = `${dir}/in.molden.input`;
+  const dst = `${dir}/out.fchk`;
+  py.FS.writeFile(src, molden);
+  try {
+    const note = web.molden_to_fchk(src, dst, charge ?? null, name);
+    const data = py.FS.readFile(dst);
+    return { data, note };
+  } finally {
+    for (const f of [src, dst]) {
+      try {
+        py.FS.unlink(f);
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+}
+
 function api({ method, path, query, body }) {
   const out = JSON.parse(web.api(method, path, JSON.stringify(query || {}), body === undefined ? "" : JSON.stringify(body)));
   if (method !== "GET") saveSoon();
@@ -250,6 +284,7 @@ self.onmessage = async (ev) => {
     else if (type === "init") result = await init(args);
     else if (type === "scan") result = await doScan(args);
     else if (type === "api") result = api(args);
+    else if (type === "fchk") result = await toFchk(args);
     else if (type === "label") result = web.set_label(args.label);
     else throw new Error("unknown " + type);
     post({ id, ok: true, result });

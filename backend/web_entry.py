@@ -82,3 +82,17 @@ def api(method: str, path: str, query_json: str, body_json: str) -> str:
     if isinstance(res, Text):
         return json.dumps({"status": 200, "text": str(res)})
     return json.dumps({"status": 200, "body": res}, ensure_ascii=False)
+
+
+def molden_to_fchk(src: str, dst: str, charge, title: str) -> str:
+    """ORCA の molden → .fchk（ブラウザ版）。numpy・IOData はワーカーが変換のときだけ読み込む。
+    scipy は読み込まず、IOData が使う分だけを用意した backend/webshim/scipy を使う。戻り値はメモ。"""
+    import sys
+    try:
+        import scipy  # noqa: F401
+    except ImportError:
+        shim = str(Path(__file__).parent / "webshim")
+        if shim not in sys.path:
+            sys.path.append(shim)
+    from .convert import molden_to_fchk as conv
+    return conv(Path(src), Path(dst), charge=None if charge is None else int(charge), title=title)

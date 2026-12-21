@@ -183,9 +183,9 @@ export type SpinPair = {
 };
 
 export type Settings = { squid_host: string; squid_workdir: string; local_root: string; orca_2mkl_path: string; multiwfn_path: string; fchk_out_dir: string };
-type SrcFile = { path: string; name: string; size: number } | null;
+type SrcFile = { id: number; path: string; name: string; size: number } | null;
 export type FchkInfo = {
-  local: boolean; name: string; gbw: SrcFile; molden: SrcFile;
+  local: boolean; name: string; gbw: SrcFile; molden: SrcFile; charge?: number | null;
   commands: { squid: string; multiwfn: string; multiwfn_keys: string; rename: string };
   tools?: { orca_2mkl: string | null; multiwfn: string | null }; builtin?: boolean; out_dir?: string; existing?: string | null;
 };
