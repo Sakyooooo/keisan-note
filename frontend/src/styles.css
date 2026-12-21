@@ -274,3 +274,10 @@ button.linklike:hover { text-decoration: underline; }
 .side-dir { font-weight: 600; }
 .side-dir .dir-caret { display: inline-block; width: 14px; color: var(--muted); }
 .side-item.in-dir { padding-left: 24px; }
+.auto-fix { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin: 2px 0 6px; font-family: var(--sans, inherit); }
+.auto-fix select { max-width: 100%; font-size: 12px; }
+.fb-list ul { margin: 2px 0; padding-left: 18px; line-height: 1.8; }
+.fb-list li button.linklike { margin-left: 8px; }
+.fin-check { border-bottom: 1px solid var(--line2); display: flex; flex-direction: column; gap: 4px; }
+.fin-check summary, .fb-list summary { cursor: pointer; }
+.fin-diff { padding: 6px 0; border-top: 1px dashed var(--line2); line-height: 1.7; }

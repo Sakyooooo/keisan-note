@@ -10,7 +10,7 @@ export default function ScreeningPage({ onOpenCalc, onDiagram }: {
   const [auto, setAuto] = useState<AutoSystem[] | null>(null);
   const [err, setErr] = useState<string | null>(null);
   useEffect(() => {
-    api.auto().then(setAuto).catch((e) => setErr(String((e as Error)?.message || e)));
+    api.auto().then((a) => setAuto(a.filter((x) => !x.hidden))).catch((e) => setErr(String((e as Error)?.message || e)));
   }, []);
   if (err) return <p className="pad warn-text">探す途中でエラーになりました：{err}</p>;
   if (auto === null) return <p className="pad muted">計算の組み合わせを探しています…（計算の数が多いと十数秒かかります）</p>;

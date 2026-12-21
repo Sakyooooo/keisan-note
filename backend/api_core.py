@@ -516,6 +516,40 @@ def build_routes(st) -> Router:
                 s["screen"]["rows"] = screening_rows(c, s)
         return systems
 
+    @r.get("/api/compare/auto/check")
+    def auto_check():
+        """完成形の図と自動で見つけた図の突き合わせ（一致率）"""
+        from .model.autodiagram import find_systems
+        from .model.autofeedback import check_finished
+        c = conn()
+        with st.lock:
+            ds = compare_mod.list_diagrams(c)
+        return check_finished(c, find_systems(c), ds)
+
+    @r.get("/api/compare/feedback")
+    def feedback_list():
+        from .model.autofeedback import list_feedback
+        c = conn()
+        with st.lock:
+            return list_feedback(c)
+
+    @r.post("/api/compare/feedback")
+    def feedback_add(body: dict):
+        from .model.autofeedback import add_feedback
+        c = conn()
+        with st.lock:
+            fid = add_feedback(c, body.get("kind") or "", body.get("sys_key") or "", body.get("data") or {},
+                               body.get("label") or "")
+        return {"ok": True, "id": fid}
+
+    @r.delete("/api/compare/feedback/{fid}")
+    def feedback_delete(fid: int):
+        from .model.autofeedback import delete_feedback
+        c = conn()
+        with st.lock:
+            delete_feedback(c, fid)
+        return {"ok": True}
+
     @r.get("/api/compare/spin")
     def spin():
         return compare_mod.spin_pairs(conn())

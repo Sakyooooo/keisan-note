@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api, AutoSystem, Choice, Diagram, DiagramResult, DiagramSnapshot, DiagramSpec, SpinPair } from "../api";
+import { api, AutoFeedback, AutoSystem, Choice, Diagram, DiagramResult, DiagramSnapshot, DiagramSpec, FinishedCheck, SpinPair } from "../api";
+import { AutoSystemCard, checkBadge, FeedbackList, FinishedCheckView } from "./AutoSystemCard";
 import { MULT, STATUS, statusLabel } from "../format";
 import EnergyDiagram, { downloadPng, downloadSvg } from "./EnergyDiagram";
 
@@ -49,6 +50,8 @@ export default function ComparePage({ onOpenCalc, incoming, onIncomingUsed }: {
   const [auto, setAuto] = useState<AutoSystem[] | null>(null);
   const [autoErr, setAutoErr] = useState<string | null>(null);
   const autoStarted = useRef(false);
+  const [check, setCheck] = useState<FinishedCheck | null>(null);
+  const [feedback, setFeedback] = useState<AutoFeedback[]>([]);
   const [saved, setSaved] = useState(true);
   const svgRef = useRef<SVGSVGElement>(null);
 
@@ -73,13 +76,30 @@ export default function ComparePage({ onOpenCalc, incoming, onIncomingUsed }: {
   function startAuto() {
     if (autoStarted.current) return;
     autoStarted.current = true;
+    loadAuto();
+  }
+  /** 自動の組み合わせと、直しの一覧、完成形との突き合わせを読み直す */
+  function loadAuto() {
+    setAutoErr(null);
     api.auto()
-      .then(setAuto)
+      .then((a) => {
+        setAuto(a);
+        api.feedback().then(setFeedback).catch(() => {});
+        api.autoCheck().then(setCheck).catch(() => setCheck(null));
+      })
       .catch((e) => {
         setAuto([]);
         setAutoErr(String((e as Error)?.message || e));
       });
   }
+  const sendFeedback = async (f: Parameters<typeof api.addFeedback>[0]) => {
+    await api.addFeedback(f);
+    loadAuto();
+  };
+  const undoFeedback = async (id: number) => {
+    await api.deleteFeedback(id);
+    loadAuto();
+  };
   useEffect(() => {
     if (res) startAuto();
   }, [res]);
@@ -153,12 +173,17 @@ export default function ComparePage({ onOpenCalc, incoming, onIncomingUsed }: {
     setSaved(true);
   };
   /** 完成形として保存（今の値を記録する）。完成形の図なら、変更を反映して保存し直す */
+  const recheck = () => {
+    if (auto !== null) api.autoCheck().then(setCheck).catch(() => {});
+  };
   const finish = async () => {
     putDiagram(await api.saveDiagram({ id: cur.id || null, title: cur.title, spec: cur.spec, finished: true }));
+    recheck();
   };
   const unfinish = async () => {
     if (!cur.id) return;
     putDiagram(await api.saveDiagram({ id: cur.id, title: cur.title, spec: cur.spec, finished: false }));
+    recheck();
   };
   const newDiagram = () => {
     setCur({ id: 0, title: "新しい反応エネルギー図", spec: blankSpec() });
@@ -207,8 +232,15 @@ export default function ComparePage({ onOpenCalc, incoming, onIncomingUsed }: {
   const finishedList = diagrams.filter((d) => d.finished);
   const workingList = diagrams.filter((d) => !d.finished);
   const diff = cur.finished && cur.snapshot && res && saved ? snapshotDiff(cur.snapshot, res) : [];
-  const autoDiagrams = (auto || []).filter((a) => !a.screen);
-  const nScreen = (auto || []).length - autoDiagrams.length;
+  const shownAuto = (auto || []).filter((a) => !a.hidden);
+  const hiddenAuto = (auto || []).filter((a) => a.hidden);
+  const autoDiagrams = shownAuto.filter((a) => !a.screen);
+  const nScreen = shownAuto.length - autoDiagrams.length;
+  const checkOf = (id: number) => check?.items.find((x) => x.diagram_id === id);
+  const openAutoByKey = (key: string) => {
+    const a = shownAuto.find((x) => x.key === key);
+    if (a) openAuto(a);
+  };
 
   return (
     <div className="todo">
@@ -399,14 +431,18 @@ export default function ComparePage({ onOpenCalc, incoming, onIncomingUsed }: {
               下の「自動で見つけた反応」は新しい計算に合わせて変わりますが、保存した図は変わりません。
             </p>
           ) : (
-            <ul className="saved-list">
-              {finishedList.map((d) => (
-                <li key={d.id} className={d.id === cur.id ? "on" : ""}>
-                  <button type="button" className="linklike" onClick={() => pick(d.id)}>★ {d.title}</button>
-                  <span className="muted small">{d.spec.states.length} 段 ・ {SAVED_AT(d.saved_at)} 保存</span>
-                </li>
-              ))}
-            </ul>
+            <>
+              <FinishedCheckView check={check} onOpenAuto={openAutoByKey} />
+              <ul className="saved-list">
+                {finishedList.map((d) => (
+                  <li key={d.id} className={d.id === cur.id ? "on" : ""}>
+                    <button type="button" className="linklike" onClick={() => pick(d.id)}>★ {d.title}</button>
+                    {checkBadge(checkOf(d.id))}
+                    <span className="muted small">{d.spec.states.length} 段 ・ {SAVED_AT(d.saved_at)} 保存</span>
+                  </li>
+                ))}
+              </ul>
+            </>
           )}
         </section>
         <section className="card">
@@ -419,28 +455,9 @@ export default function ComparePage({ onOpenCalc, incoming, onIncomingUsed }: {
           {auto !== null && !autoErr && autoDiagrams.length === 0 && <p className="pad muted small" style={{ paddingTop: 10 }}>同じ条件で原子数がそろう組み合わせは見つかりませんでした。</p>}
           {nScreen > 0 && <p className="pad muted small" style={{ paddingTop: 10 }}>出発状態 → TS だけの反応（スクリーニング）{nScreen} 件は「スクリーニング」タブの表にまとめています。</p>}
           {autoDiagrams.map((a, i) => (
-            <div className="bad" key={i}>
-              <div className="row-wrap">
-                <strong>{a.title}</strong>
-                <span className={`pill ${a.complete ? "ok" : "part"}`}>{a.complete ? "全部そろっている" : `図にできる状態 ${a.n_ready} / ${a.n_states}`}</span>
-              </div>
-              <div className="small muted">{a.conditions} ・ 合計 {a.total}</div>
-              <ol className="small auto-states">
-                {a.spec.states.map((s, k) => <li key={k} className="mono">{s.label}</li>)}
-              </ol>
-              {a.missing.length > 0 && (
-                <div className="small">
-                  <div className="warn-text" style={{ fontWeight: 600 }}>足りないもの</div>
-                  <ul className="auto-missing">{a.missing.map((m, k) => <li key={k}>{m}</li>)}</ul>
-                </div>
-              )}
-              <div>
-                <button type="button" onClick={() => openAuto(a)}>
-                  この組み合わせで図を作る
-                </button>
-              </div>
-            </div>
+            <AutoSystemCard key={a.key || i} a={a} onOpen={openAuto} onFeedback={sendFeedback} />
           ))}
+          <FeedbackList hidden={hiddenAuto} feedback={feedback} onUndo={undoFeedback} />
         </section>
         <section className="card">
           <div className="card-head">

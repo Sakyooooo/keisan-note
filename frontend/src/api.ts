@@ -154,7 +154,28 @@ export type AutoSystem = {
   title: string; conditions: string; total: string; spec: DiagramSpec; missing: string[]; n_states: number; n_ready: number; complete: boolean;
   /** 出発状態 → TS の1段だけの反応（スクリーニング）。比較画面では図ではなく表にまとめる */
   screen?: { folder: string; rows?: ScreenRow[] } | null;
+  /** 反応系の印（直しを覚えるのに使う） */
+  key?: string;
+  /** 段ごとの印・図にできるか・化学種ごとのほかの候補（2 つ以上あるときだけ） */
+  state_ids?: string[];
+  state_ok?: boolean[];
+  alts?: AutoAlt[][][];
+  /** 「この反応は違う」で隠した反応 */
+  hidden?: boolean;
+  /** 「この段は要らない」で除いた段の数 */
+  dropped?: number;
 };
+export type AutoAlt = { key: string; name: string; g: number | null; n_imag: number | null; mult?: number | null };
+export type AutoFeedback = { id: number; kind: "hide" | "drop_state" | "pin"; sys_key: string; data: Record<string, string>; label: string; created_at: number };
+export type FinishedCheckItem = {
+  diagram_id: number; title: string; n_states: number; n_agree: number;
+  /** match＝自動の図と同じ、diff＝違いあり、none＝自動では見つかっていない */
+  verdict: "match" | "diff" | "none";
+  system_key?: string; system_title?: string;
+  missing: string[]; extra: string[]; moved: string[];
+  calc_diff: { label: string; finished: string[]; auto: string[] }[];
+};
+export type FinishedCheck = { items: FinishedCheckItem[]; n_finished: number; n_match: number; n_states: number; n_agree: number };
 export type SpinPair = {
   group: string; formula: string; charge: number; method: string; basis: string; delta: number; provisional: boolean; has_g: boolean;
   low: { id: number; name: string; mult: number; status: string; s2: number | null; s2_after: number | null };
@@ -233,6 +254,11 @@ export const api = {
   choices: () => get<Choice[]>("/api/compare/choices"),
   spin: () => get<SpinPair[]>("/api/compare/spin"),
   auto: () => get<AutoSystem[]>("/api/compare/auto"),
+  autoCheck: () => get<FinishedCheck>("/api/compare/auto/check"),
+  feedback: () => get<AutoFeedback[]>("/api/compare/feedback"),
+  addFeedback: (f: { kind: AutoFeedback["kind"]; sys_key: string; data: Record<string, string>; label: string }) =>
+    post<{ ok: boolean; id: number }>("/api/compare/feedback", f),
+  deleteFeedback: (id: number) => req("DELETE", `/api/compare/feedback/${id}`),
   rawRange: async (fileId: number, start: number, end: number): Promise<Uint8Array> =>
     IS_WEB
       ? readFileRange(fileId, start, end)
