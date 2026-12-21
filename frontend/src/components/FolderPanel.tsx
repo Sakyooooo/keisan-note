@@ -86,7 +86,7 @@ export default function FolderPanel({ data, loading, openId, gd, selected, onTog
   const title = data ? data.dir || "（読み込んだフォルダの直下）" : "";
   const ld = labels[labelId.dir(dir)];
 
-  /** 小見出し：自分の名前があればそれ、なければ名前の頭（「abc_」で始まる分子） */
+  /** 小見出し：自分の名前があればそれ、なければ名前の頭（abc_） */
   const secHead = (p: string, n: number) => {
     const ls = p ? labels[labelId.sec(dir, p)] : undefined;
     return (
@@ -94,10 +94,10 @@ export default function FolderPanel({ data, loading, openId, gd, selected, onTog
         <span className="name-txt">
           <MarkDot mark={ls?.mark} />
           {ls?.name ? <>{ls.name} <span className="mono muted orig">{p}_</span></>
-            : p ? <><span className="mono">{p}_</span><span className="muted"> で始まる分子</span></> : "その他"}
-          <span className="muted"> {n} 件</span>
+            : p ? <span className="mono">{p}_</span> : "その他"}
+          <span className="muted small" title={`${n} 件`}> {n}</span>
         </span>
-        {p && <LabelEdit value={ls} original={`${p}_ で始まる分子`} what="まとまり" onSave={(v) => onLabel(labelId.sec(dir, p), v)} />}
+        {p && <LabelEdit value={ls} original={`${p}_`} what="まとまり" onSave={(v) => onLabel(labelId.sec(dir, p), v)} />}
       </div>
     );
   };
