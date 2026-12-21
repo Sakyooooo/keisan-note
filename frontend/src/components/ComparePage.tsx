@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api, AutoFeedback, AutoSystem, Choice, Diagram, DiagramResult, DiagramSnapshot, DiagramSpec, FinishedCheck, SpinPair } from "../api";
+import { api, AutoFeedback, AutoSystem, Choice, Diagram, DiagramResult, DiagramSnapshot, DiagramSpec, FinishedCheck, specInFolder, SpinPair } from "../api";
 import { AutoSystemCard, checkBadge, FeedbackList, FinishedCheckView } from "./AutoSystemCard";
 import { MULT, STATUS, statusLabel } from "../format";
 import EnergyDiagram from "./EnergyDiagram";
@@ -36,8 +36,11 @@ function blankSpec(): DiagramSpec {
   return { states: [{ label: "出発", calcs: [] }], qty: "G", std1M: true, notes: [] };
 }
 
-export default function ComparePage({ onOpenCalc, incoming, onIncomingUsed }: {
+export default function ComparePage({ onOpenCalc, incoming, onIncomingUsed, folder = null, onClearFolder }: {
   onOpenCalc: (id: number) => void;
+  /** フォルダの一覧の「比較」から開いたときのフォルダ。そのフォルダで作れる図を上に提案する */
+  folder?: string | null;
+  onClearFolder?: () => void;
   /** ほかのタブ（スクリーニング）から開く反応。あれば新しい図として開く */
   incoming?: { title: string; spec: DiagramSpec } | null;
   onIncomingUsed?: () => void;
@@ -237,6 +240,11 @@ export default function ComparePage({ onOpenCalc, incoming, onIncomingUsed }: {
   const hiddenAuto = (auto || []).filter((a) => a.hidden);
   const autoDiagrams = shownAuto.filter((a) => !a.screen);
   const nScreen = shownAuto.length - autoDiagrams.length;
+  // フォルダから開いたとき：そのフォルダの計算でできている図（自動・保存した図）
+  const inDir = (spec: DiagramSpec) => folder !== null && specInFolder(spec, folder);
+  const dirAuto = folder !== null ? autoDiagrams.filter((a) => inDir(a.spec)) : [];
+  const dirScreen = folder !== null ? shownAuto.filter((a) => a.screen && inDir(a.spec)).length : 0;
+  const dirSaved = folder !== null ? diagrams.filter((d) => inDir(d.spec)) : [];
   const checkOf = (id: number) => check?.items.find((x) => x.diagram_id === id);
   const openAutoByKey = (key: string) => {
     const a = shownAuto.find((x) => x.key === key);
@@ -246,6 +254,38 @@ export default function ComparePage({ onOpenCalc, incoming, onIncomingUsed }: {
   return (
     <div className="todo">
       <section className="card todo-main">
+        {folder !== null && (
+          <div className="folder-suggest" role="region" aria-label="このフォルダで作れるエネルギー図">
+            <div className="row-wrap">
+              <strong>フォルダ <span className="mono">{folder || "（直下）"}</span> で作れるエネルギー図</strong>
+              <div className="grow" />
+              <button type="button" className="mini" onClick={onClearFolder}>閉じて全部の反応を見る</button>
+            </div>
+            {auto === null ? (
+              <p className="muted small">計算の組み合わせを探しています…（計算の数が多いと十数秒かかります）</p>
+            ) : dirAuto.length === 0 && dirSaved.length === 0 ? (
+              <p className="muted small">このフォルダの計算だけでそろう反応は見つかりませんでした。右の「自動で見つけた反応」にほかのフォルダと組み合わせた候補があります。</p>
+            ) : (
+              <ul className="suggest-list">
+                {dirAuto.map((a, i) => (
+                  <li key={a.key || i}>
+                    <button type="button" className={cur.id === 0 && cur.title === a.title ? "primary" : ""} onClick={() => openAuto(a)}>図を開く</button>
+                    <span><b>{a.title}</b>
+                      <span className="muted small"> ・ {a.spec.states.length} 段 ・ {a.conditions}</span></span>
+                    <span className={`pill tiny ${a.complete ? "ok" : "part"}`}>{a.complete ? "全部そろっている" : `図にできる状態 ${a.n_ready} / ${a.n_states}`}</span>
+                  </li>
+                ))}
+                {dirSaved.map((d) => (
+                  <li key={"d" + d.id}>
+                    <button type="button" className={cur.id === d.id ? "primary" : ""} onClick={() => pick(d.id)}>図を開く</button>
+                    <span><b>{d.finished ? "★ " : ""}{d.title}</b><span className="muted small"> ・ {d.finished ? "保存した完成形" : "作業中の図"} ・ {d.spec.states.length} 段</span></span>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {dirScreen > 0 && <p className="muted small">出発状態 → TS だけの反応（スクリーニング）{dirScreen} 件は「スクリーニング」タブの表にあります。</p>}
+          </div>
+        )}
         <div className="card-head">
           <select aria-label="エネルギー図を選ぶ" value={cur.id || ""} onChange={(e) => pick(Number(e.target.value))}>
             {!cur.id && <option value="">（新規・未保存）</option>}

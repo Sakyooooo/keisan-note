@@ -193,6 +193,43 @@ def build_routes(st) -> Router:
             out.append(d)
         return out
 
+    @r.get("/api/folder")
+    def folder(dir: str = ""):
+        """フォルダの一覧：そのフォルダに入れた（計算がいちばん多い）グループごとに、
+        代表の計算の値・状態の内訳・最終更新を返す。"""
+        want = (dir or "").replace("\\", "/").strip("/")
+        c = conn()
+        gs = {g["id"]: g for g in groups() if (g.get("folder") or "") == want}
+        if not gs:
+            return {"dir": want, "groups": []}
+        q = ",".join("?" * len(gs))
+        rows = [_calc_row(r) for r in c.execute(
+            f"SELECT * FROM calculations WHERE group_id IN ({q}) ORDER BY sort_time", list(gs))]
+        by_g: dict[int, list[dict]] = {}
+        for x in rows:
+            by_g.setdefault(x["group_id"], []).append(x)
+        rank = {"normal": 0, "incomplete": 1, "error": 2, "fchk_only": 3}
+        out = []
+        for gid, g in gs.items():
+            cs = by_g.get(gid, [])
+            # 代表：★ の計算。なければ結果のある計算のうち正常終了→新しい順
+            rep = next((x for x in cs if x.get("is_representative")), None)
+            if rep is None and cs:
+                rep = min(cs, key=lambda x: (x["e_scf"] is None, rank.get(x["status"], 9), -(x.get("sort_time") or 0)))
+            counts: dict[str, int] = {}
+            for x in cs:
+                counts[x["status"]] = counts.get(x["status"], 0) + 1
+            keep = ("id", "display_name", "status", "error_link", "e_scf", "g", "n_imag", "lowest_freq", "job_types",
+                    "charge", "multiplicity", "formula", "main_basis", "method")
+            out.append({
+                "id": gid, "name": g["name"], "confirmed": g["confirmed"], "rule": g["rule"], "n": g["n"], "n_orb": g["n_orb"],
+                "rep": {k: rep.get(k) for k in keep} if rep else None,
+                "counts": counts,
+                "updated": max((x.get("sort_time") or 0 for x in cs), default=0) or None,
+            })
+        out.sort(key=lambda x: x["name"].lower())
+        return {"dir": want, "groups": out}
+
     @r.get("/api/orbitals")
     def orbitals():
         """cube（HOMO・LUMO など）がある計算の一覧。"""

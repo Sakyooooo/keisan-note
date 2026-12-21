@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, DiagramSpec, Group, GroupDetail, OrbitalCalc, Status } from "./api";
+import { api, DiagramSpec, FolderData, Group, GroupDetail, OrbitalCalc, Status } from "./api";
 import { bytes, dateFromEpoch } from "./format";
 import DetailPanel from "./components/DetailPanel";
 import LineagePanel from "./components/LineagePanel";
+import FolderPanel from "./components/FolderPanel";
 import TodoPage from "./components/TodoPage";
 import ComparePage from "./components/ComparePage";
 import ScreeningPage from "./components/ScreeningPage";
@@ -16,19 +17,22 @@ function readHash() {
     view: (h.get("v") as View) || "lineage",
     group: h.get("g") ? Number(h.get("g")) : null,
     calc: h.get("c") ? Number(h.get("c")) : null,
+    folder: h.get("f"),
   };
 }
 
-/** 左の一覧用に、グループをフォルダごとにまとめる。フォルダが1つだけなら見出しなし（dir=null）で並べる */
-function groupsByFolder(groups: Group[]): [string | null, Group[]][] {
-  const m = new Map<string, Group[]>();
+/** 左の一覧：フォルダごとの分子（グループ）の数・計算の数・軌道のある計算の数 */
+function foldersOf(groups: Group[]) {
+  const m = new Map<string, { dir: string; n: number; calcs: number; orb: number }>();
   groups.forEach((g) => {
     const d = g.folder ?? "";
-    if (!m.has(d)) m.set(d, []);
-    m.get(d)!.push(g);
+    const f = m.get(d) || { dir: d, n: 0, calcs: 0, orb: 0 };
+    f.n++;
+    f.calcs += g.n;
+    f.orb += g.n_orb || 0;
+    m.set(d, f);
   });
-  if (m.size <= 1) return [[null, groups]];
-  return [...m.entries()].sort((a, b) => a[0].localeCompare(b[0], "ja"));
+  return [...m.values()].sort((a, b) => a.dir.localeCompare(b.dir, "ja"));
 }
 
 export default function App() {
@@ -48,22 +52,23 @@ export default function App() {
   const [orbs, setOrbs] = useState<OrbitalCalc[]>([]);
   const [err, setErr] = useState<string | null>(null);
   const [tour, setTour] = useState(false);
-  // 左の「分子」一覧で開いているフォルダ（ブラウザに覚えておく）
-  const [openDirs, setOpenDirs] = useState<Set<string>>(() => {
+  // 真ん中に一覧を出しているフォルダと、その中で系譜を開いている分子
+  const [folder, setFolder] = useState<string | null>(init.folder);
+  const [fdata, setFdata] = useState<FolderData | null>(null);
+  const [floading, setFloading] = useState(false);
+  const [openG, setOpenG] = useState<number | null>(init.group);
+  // フォルダの「比較」から開いたとき：そのフォルダで作れる図だけを提案する
+  const [compareDir, setCompareDir] = useState<string | null>(null);
+
+  const loadFolder = useCallback(async (dir: string) => {
+    setFloading(true);
     try {
-      return new Set(JSON.parse(localStorage.getItem("keisan-note-open-folders") || "[]"));
-    } catch {
-      return new Set();
+      const d = await api.folder(dir);
+      setFdata(d);
+    } finally {
+      setFloading(false);
     }
-  });
-  const toggleDir = (d: string) =>
-    setOpenDirs((cur) => {
-      const n = new Set(cur);
-      if (n.has(d)) n.delete(d);
-      else n.add(d);
-      localStorage.setItem("keisan-note-open-folders", JSON.stringify([...n]));
-      return n;
-    });
+  }, []);
 
   const loadAll = useCallback(async (preferGroup?: number | null) => {
     try {
@@ -75,11 +80,16 @@ export default function App() {
       const gid = gs.find((g) => g.id === want)?.id ?? gs.slice().sort((a, b) => b.n - a.n)[0]?.id ?? null;
       setGroupId(gid);
       if (gid !== null) setGd(await api.group(gid));
+      // フォルダ：今のフォルダがまだあればそれ、なければ開いている分子のフォルダ
+      const dirs = new Set(gs.map((g) => g.folder ?? ""));
+      const dir = folder !== null && dirs.has(folder) ? folder : gs.find((g) => g.id === gid)?.folder ?? [...dirs].sort()[0] ?? null;
+      setFolder(dir);
+      if (dir !== null) await loadFolder(dir);
       setErr(null);
     } catch (e) {
       setErr(String(e));
     }
-  }, [groupId]);
+  }, [groupId, folder, loadFolder]);
 
   useEffect(() => {
     loadAll(init.group);
@@ -90,15 +100,31 @@ export default function App() {
   useEffect(() => {
     const p = new URLSearchParams();
     p.set("v", view);
-    if (groupId !== null) p.set("g", String(groupId));
+    if (folder !== null) p.set("f", folder);
+    if (openG !== null) p.set("g", String(openG));
     if (calcId !== null) p.set("c", String(calcId));
     history.replaceState(null, "", "#" + p.toString());
-  }, [view, groupId, calcId]);
+  }, [view, openG, calcId, folder]);
 
-  const pickGroup = async (id: number) => {
+  const pickFolder = async (dir: string) => {
     setView("lineage");
+    if (dir !== folder) {
+      setFolder(dir);
+      setOpenG(null);
+      setCalcId(null);
+      setFdata(null);
+    }
+    await loadFolder(dir);
+  };
+
+  // フォルダの一覧で分子の行を押す：系譜を開く・閉じる
+  const toggleGroup = async (id: number) => {
+    if (openG === id) {
+      setOpenG(null);
+      return;
+    }
+    setOpenG(id);
     setGroupId(id);
-    setCalcId(null);
     setGd(await api.group(id));
   };
 
@@ -110,6 +136,13 @@ export default function App() {
       const c = await api.calc(id);
       g = c.group_id;
     }
+    // その計算の分子があるフォルダを開き、系譜を広げる
+    const dir = groups.find((x) => x.id === g)?.folder;
+    if (dir !== undefined && dir !== folder) {
+      setFolder(dir);
+      loadFolder(dir);
+    }
+    setOpenG(g);
     if (g !== groupId || !gd) {
       setGroupId(g);
       setGd(await api.group(g));
@@ -175,7 +208,7 @@ export default function App() {
           <button type="button" data-tour="todo" className={view === "todo" ? "on" : ""} onClick={() => setView("todo")}>
             要対応{todo ? `（${todo.squid_log + todo.incomplete + todo.error}）` : ""}
           </button>
-          <button type="button" data-tour="compare" className={view === "compare" ? "on" : ""} onClick={() => setView("compare")}>比較</button>
+          <button type="button" data-tour="compare" className={view === "compare" ? "on" : ""} onClick={() => { setCompareDir(null); setView("compare"); }}>比較</button>
           <button type="button" className={view === "screen" ? "on" : ""} onClick={() => setView("screen")}>スクリーニング</button>
           <button type="button" disabled title="Phase 2 で実装">スキャン</button>
         </nav>
@@ -206,34 +239,18 @@ export default function App() {
       )}
       <div className="body">
         <nav className="side" aria-label="分子グループ" data-tour="side">
-          <div className="side-label">分子</div>
-          {groupsByFolder(groups).map(([dir, gs]) => {
-            const item = (g: Group) => (
-              <a key={g.id} href="#" className={`side-item ${dir !== null ? "in-dir" : ""} ${g.id === groupId && view === "lineage" ? "on" : ""}`}
-                onClick={(e) => { e.preventDefault(); pickGroup(g.id); }}>
-                <span>
-                  {g.name}
-                  {!g.confirmed && <span className="auto" title={`自動推定：${g.rule}`}>推定</span>}
-                  {g.n_orb ? <span className="pill orb tiny" title={`軌道（cube）がある計算 ${g.n_orb} 件`}>軌道</span> : null}
-                </span>
-                <span className="mono muted small">{g.n}</span>
-              </a>
-            );
-            if (dir === null) return gs.map(item);
-            const hasCur = gs.some((g) => g.id === groupId);
-            const open = openDirs.has(dir) || (hasCur && view === "lineage");
-            const nCalc = gs.reduce((a, g) => a + g.n, 0);
-            return (
-              <div key={"d:" + dir}>
-                <a href="#" className={`side-item side-dir ${hasCur && !open ? "on" : ""}`} aria-expanded={open} title={dir || "（読み込んだフォルダの直下）"}
-                  onClick={(e) => { e.preventDefault(); toggleDir(dir); }}>
-                  <span><span className="dir-caret">{open ? "▾" : "▸"}</span>{dir || "（直下）"}</span>
-                  <span className="mono muted small" title={`${gs.length} グループ ・ 計算 ${nCalc} 件`}>{gs.length}</span>
-                </a>
-                {open && gs.map(item)}
-              </div>
-            );
-          })}
+          <div className="side-label">フォルダ</div>
+          {foldersOf(groups).map((f) => (
+            <a key={"d:" + f.dir} href="#" className={`side-item side-dir ${f.dir === folder && view === "lineage" ? "on" : ""}`}
+              title={`${f.dir || "（読み込んだフォルダの直下）"}：分子 ${f.n} ・ 計算 ${f.calcs}`}
+              onClick={(e) => { e.preventDefault(); pickFolder(f.dir); }}>
+              <span>
+                {f.dir || "（直下）"}
+                {f.orb ? <span className="pill orb tiny" title={`軌道（cube）がある計算 ${f.orb} 件`}>軌道</span> : null}
+              </span>
+              <span className="mono muted small" title={`分子 ${f.n} ・ 計算 ${f.calcs}`}>{f.n}</span>
+            </a>
+          ))}
           {orbs.length > 0 && (
             <>
               <div className="side-label">軌道（HOMO・LUMO の cube）</div>
@@ -272,13 +289,18 @@ export default function App() {
           {view === "todo" ? (
             <TodoPage onOpenCalc={(id) => openCalc(id)} />
           ) : view === "compare" ? (
-            <ComparePage onOpenCalc={(id) => openCalc(id)} incoming={incoming} onIncomingUsed={() => setIncoming(null)} />
+            <ComparePage onOpenCalc={(id) => openCalc(id)} incoming={incoming} onIncomingUsed={() => setIncoming(null)}
+              folder={compareDir} onClearFolder={() => setCompareDir(null)} />
           ) : view === "screen" ? (
             <ScreeningPage onOpenCalc={(id) => openCalc(id)}
               onDiagram={(a) => { setIncoming({ title: a.title, spec: structuredClone(a.spec) }); setView("compare"); }} />
           ) : (
             <div className="split">
-              {gd ? (
+              {folder !== null ? (
+                <FolderPanel data={fdata} loading={floading} openId={openG} gd={gd} selected={calcId}
+                  onToggle={toggleGroup} onSelect={(id) => setCalcId(id)} onChanged={(g) => loadAll(g ?? groupId)}
+                  onCompare={() => { setCompareDir(folder); setView("compare"); }} />
+              ) : gd ? (
                 <LineagePanel key={gd.group.id + ":" + gd.group.name} data={gd} selected={calcId} onSelect={(id) => setCalcId(id)}
                   onChanged={(g) => loadAll(g ?? groupId)} />
               ) : (
@@ -289,7 +311,7 @@ export default function App() {
                   onChanged={(g) => loadAll(g ?? groupId)} />
               ) : (
                 <aside className="card detail" data-tour="detail">
-                  <p className="pad muted">左の表から計算を選ぶと、3D構造・自動要約・値・ファイルが表示されます。</p>
+                  <p className="pad muted">{folder !== null ? "真ん中の一覧で分子を開き、計算を選ぶと" : "左の表から計算を選ぶと"}、3D構造・自動要約・値・ファイルが表示されます。</p>
                 </aside>
               )}
             </div>

@@ -89,6 +89,23 @@ def test_scan_and_api(tmp_path):
     assert r.dispatch("GET", "/api/search", {"q": "water"})
     assert r.dispatch("GET", f"/api/calcs/{c['id']}")["summary"]
 
+    # フォルダの一覧：グループのフォルダごとに、代表の計算と状態の内訳
+    gs = r.dispatch("GET", "/api/groups")
+    dirs = {g["folder"] for g in gs}
+    seen = 0
+    for d in dirs:
+        f = r.dispatch("GET", "/api/folder", {"dir": d})
+        assert f["dir"] == d
+        for g in f["groups"]:
+            seen += 1
+            assert sum(g["counts"].values()) == g["n"]
+            assert g["rep"] is None or g["rep"]["id"]
+    assert seen == len(gs)
+    w = next(g for d in dirs for g in r.dispatch("GET", "/api/folder", {"dir": d})["groups"]
+             if any(x["name"] == "water_opt" for x in r.dispatch("GET", f"/api/groups/{g['id']}")["rows"]))
+    assert w["rep"]["status"] == "normal"
+    assert r.dispatch("GET", "/api/folder", {"dir": "no/such/dir"})["groups"] == []
+
     st2 = scan(conn, root)
     assert st2["n_parsed"] == 0
 
