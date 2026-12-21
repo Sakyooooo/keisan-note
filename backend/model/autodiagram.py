@@ -174,34 +174,68 @@ def _reactive_pairs(structs) -> list[tuple[int, int]]:
     return pairs
 
 
+def _mapped_structs(rows):
+    """構造を 1 つ目の計算の原子の並びにそろえたもの。原子の番号の並びが違う計算（構造を組み替えて作った異性体など）
+    も、重ね合わせて対応がつけば比べられる。1 つでも対応がつかなければ None。"""
+    from .atommap import map_atoms, remap
+    ref = _atoms(rows[0])
+    if ref is None:
+        return None
+    out = [ref]
+    for r in rows[1:]:
+        a = _atoms(r)
+        perm = map_atoms(ref, a)
+        if perm is None:
+            return None
+        out.append(a if perm == list(range(len(a))) else remap(a, perm))
+    return out
+
+
 def _rx_dist(a, b, pairs) -> float:
     """反応で変わる結合の長さだけを比べた違い（Å、二乗平均平方根）"""
     return (sum((_pdist(a, i, j) - _pdist(b, i, j)) ** 2 for i, j in pairs) / len(pairs)) ** 0.5
 
 
-def _path_order(start, rest, kinds) -> tuple[list, bool] | None:
+def _path_order(start, rest, kinds, proxy=None) -> tuple[list, bool] | None:
     """反応で変わる結合の長さの変化がいちばん少なくなる並び（前駆錯体から始め、TS どうしは隣り合わない）を
-    全部の並べ方から選ぶ。構造が比べられない、または候補が多すぎるときは None。"""
+    全部の並べ方から選ぶ。構造が比べられない、または候補が多すぎるときは None。
+    TS が安定構造のあいだに収まらないほど多いとき（同じ段の TS の別の形など）は、どの安定構造からもいちばん
+    遠い TS から外す（外した TS は図に載らず、段の「使う計算」の候補に残る）。
+    proxy：「この計算を使う」で置き換えた計算は、置き換えられた計算の構造で並び順を決める（同じ段に入る）。"""
     rows = [start] + rest
-    structs = [_atoms(r) for r in rows]
-    if any(s is None for s in structs) or len({len(s) for s in structs}) != 1 or len(rest) > 7:
+    if len(rest) > 7:
         return None
-    if any(x["el"] != y["el"] for s in structs[1:] for x, y in zip(structs[0], s)):
-        return None
-    pairs = _reactive_pairs(structs)
-    if not pairs:
+    proxy = proxy or {}
+    structs = _mapped_structs([proxy.get(r["key"], r) for r in rows])
+    if structs is None:
         return None
     n = len(rows)
-    D = [[_rx_dist(structs[i], structs[j], pairs) for j in range(n)] for i in range(n)]
     kind = [kinds.get(id(r), "") for r in rows]
+    live = list(range(n))
+    while True:
+        # 反応で変わる結合は、図に載せる構造だけで決め直す（外した TS の結合に引っぱられない）
+        pairs = _reactive_pairs([structs[k] for k in live])
+        if not pairs:
+            return None
+        D = {(i, j): _rx_dist(structs[i], structs[j], pairs) for i in live for j in live}
+        n_ts = sum(1 for k in live if kind[k] == "ts")
+        n_min = len(live) - n_ts
+        if n_ts <= max(1, n_min - 1) or n_min < 2:
+            break  # 安定構造が 1 つ以下（スクリーニングなど）は外さない
+        mins = [k for k in live if kind[k] != "ts"]
+        far = max((k for k in live if kind[k] == "ts" and rows[k]["key"] not in proxy),
+                  key=lambda k: min(D[k, m] for m in mins), default=None)
+        if far is None:
+            break
+        live.remove(far)
     best = None
-    for perm in itertools.permutations(range(1, n)):
+    for perm in itertools.permutations(live[1:]):
         seq = (0,) + perm
         if any(kind[x] == "ts" and kind[y] == "ts" for x, y in zip(seq, seq[1:])):
             continue
         if kind[seq[-1]] == "ts" and any(kind[k] != "ts" for k in perm):
             continue  # 最後は安定構造で終わる（安定構造が残っているなら）
-        cost = sum(D[x][y] for x, y in zip(seq, seq[1:]))
+        cost = sum(D[x, y] for x, y in zip(seq, seq[1:]))
         if best is None or cost < best[0] - 1e-9:
             best = (cost, seq)
     if best is None:
@@ -228,10 +262,10 @@ def _chain_order(start, rest):
     return order + left, not left
 
 
-def _dedupe(rs):
-    """同じ構造の計算し直し（X と X2 など）は新しい方だけ残す。"""
+def _dedupe(rs, prefer=frozenset()):
+    """同じ構造の計算し直し（X と X2 など）は新しい方だけ残す。「この計算を使う」と指定した計算があればそれを残す。"""
     keep = []
-    for r in sorted(rs, key=lambda r: -(r["sort_time"] or 0)):
+    for r in sorted(rs, key=lambda r: (r["key"] not in prefer, -(r["sort_time"] or 0))):
         a = _atoms(r)
         if any((d := _struct_dist(a, _atoms(k))) is not None and d < SAME_STRUCT for k in keep):
             continue
@@ -421,6 +455,13 @@ _FS_LAST: tuple | None = None
 
 
 def find_systems(conn) -> list[dict]:
+    """自動で見つけた反応系。「この反応は違う」「この段は要らない」「この計算を使う」の直しをかけたもの。"""
+    from . import autofeedback
+    fb = autofeedback.load(conn)
+    return autofeedback.apply_to_systems(_find_systems_cached(conn, fb), fb)
+
+
+def _find_systems_cached(conn, fb) -> list[dict]:
     global _FS_LAST
     raw = conn.execute("SELECT c.*, g.name AS gname FROM calculations c LEFT JOIN groups g ON g.id=c.group_id "
                        "WHERE c.formula IS NOT NULL AND c.formula != ''").fetchall()
@@ -428,16 +469,27 @@ def find_systems(conn) -> list[dict]:
         freqs = conn.execute("SELECT calc_id, freq FROM frequencies WHERE freq < 0 ORDER BY calc_id, freq").fetchall()
     except Exception:
         freqs = []
-    key = hash((tuple(tuple(r) for r in raw), tuple(tuple(f) for f in freqs)))
+    key = hash((tuple(tuple(r) for r in raw), tuple(tuple(f) for f in freqs), tuple(sorted(fb.prefer)),
+                tuple(sorted(fb.exclude))))
     if _FS_LAST is not None and _FS_LAST[0] == key:
         return copy.deepcopy(_FS_LAST[1])
-    systems = _find_systems(conn, raw)
+    systems = _find_systems(conn, raw, fb)
     _FS_LAST = (key, copy.deepcopy(systems))
     return systems
 
 
-def _find_systems(conn, raw) -> list[dict]:
-    rows = [dict(r) for r in raw if _is_structure(r)]
+def _find_systems(conn, raw, fb=None) -> list[dict]:
+    prefer = frozenset(fb.prefer) if fb else frozenset()
+    exclude = fb.exclude if fb else set()
+    # 「この計算を使う」で置き換えた計算は自動では使わない
+    rows = [dict(r) for r in raw if _is_structure(r) and r["key"] not in exclude]
+    # 置き換えた計算 → 置き換えられた計算（並び順は置き換えられた計算の構造で決める）
+    by_key = {r["key"]: r for r in raw}
+    proxy = {}
+    for f in (fb.items if fb else []):
+        d = f["data"]
+        if f["kind"] == "pin" and d.get("replaces") in by_key:
+            proxy[d.get("key")] = dict(by_key[d["replaces"]])
     count_imag(conn, rows)
     all_rows = rows
     classes: dict[tuple, list] = {}
@@ -567,7 +619,7 @@ def _find_systems(conn, raw) -> list[dict]:
             if not contained:
                 keep.append((tot, states))
         for tot, states in keep:
-            sysd = _describe(conn, tot, states, rs, all_rows)
+            sysd = _describe(conn, tot, states, rs, all_rows, key, prefer, proxy)
             if sysd:
                 slots_here = {id(x): x for st in states for x in st}.values()
                 sysd["_metal"] = {(key, id(x)) for x in slots_here if x.metal}
@@ -586,7 +638,7 @@ def _find_systems(conn, raw) -> list[dict]:
     return systems
 
 
-def _describe(conn, tot, states, cls_rows, all_rows) -> dict | None:
+def _describe(conn, tot, states, cls_rows, all_rows, cls=(), prefer=frozenset(), proxy=None) -> dict | None:
     # TS の計算がある枠のうち、いちばん原子の多い枠＝付加体（前駆錯体・TS・生成物）の枠。
     # 配位子の入れ替え（A + 基質 → TS + 配位子）では出発錯体と TS の原子数が同じになることがあるので、
     # 大きさだけでなく TS があるかどうかを先に見る。
@@ -606,8 +658,8 @@ def _describe(conn, tot, states, cls_rows, all_rows) -> dict | None:
         return r["display_name"] or r["name"]
 
     big_states = []
-    ts = _dedupe(big.ts())
-    stable = _dedupe(big.stable())
+    ts = _dedupe(big.ts(), prefer)
+    stable = _dedupe(big.stable(), prefer)
     before = [r for r in stable if BEFORE_WORDS.search(r["name"]) and not AFTER_WORDS.search(r["name"])]
     after = [r for r in stable if r not in before]
     order_note = None
@@ -627,7 +679,7 @@ def _describe(conn, tot, states, cls_rows, all_rows) -> dict | None:
     if len(named) >= 3:
         start = before[0] if before else named[0]
         others = [r for r in named if r is not start]
-        chained, all_ok = _path_order(start, others, kinds) or _chain_order(start, others)
+        chained, all_ok = _path_order(start, others, kinds, proxy) or _chain_order(start, others)
         if all_ok:
             ordered = chained
             if before or ts:
@@ -644,12 +696,19 @@ def _describe(conn, tot, states, cls_rows, all_rows) -> dict | None:
         return " + ".join(rs_)
 
     spec_states = []
+    state_ids: list[str] = []   # 段を見分ける印（「この段は要らない」を覚えるのに使う）
+    state_ok: list[bool] = []   # 図にできる段か
+    alts: list[list] = []       # 段の化学種ごとの、ほかに使える計算（「この計算を使う」の候補）
     ready_states = 0
     seen_missing = set()
 
     def pick(slot):
-        # 同じ組成の計算が複数（スピン多重度違い・配座違いなど）あれば、G がいちばん低いもの
+        # 「この計算を使う」と指定した計算があればそれ。なければ、同じ組成の計算が複数（スピン多重度違い・
+        # 配座違いなど）あるとき G がいちばん低いもの
         u = slot.stable() or slot.usable()
+        pinned = [r for r in u if r["key"] in prefer]
+        if pinned:
+            return max(pinned, key=lambda r: r["sort_time"] or 0), None
         if u:
             return min(u, key=lambda r: r["g"]), None
         b = slot.best()
@@ -699,35 +758,58 @@ def _describe(conn, tot, states, cls_rows, all_rows) -> dict | None:
     after_without.sort(key=lambda st: -len(st))
     without = [st for st in without if st not in after_without]
 
-    def add_plain_state(st):
+    def cand(r):
+        return {"key": r["key"], "name": name_of(r), "g": r["g"], "n_imag": r["n_imag"], "mult": r.get("multiplicity")}
+
+    def plain_alts(slot):
+        u = slot.stable() or slot.usable()
+        return [cand(r) for r in sorted(u, key=lambda r: r["g"])] if len(u) > 1 else []
+
+    def add_state(keys, names, ok, formulas, alt):
         nonlocal ready_states
-        keys, names, ok = [], [], True
+        spec_states.append({"label": label_for(names), "calcs": keys})
+        state_ids.append(keys[0] + "|" + ",".join(sorted(formulas[1:])) if keys else "")
+        state_ok.append(bool(ok))
+        alts.append(alt)
+        ready_states += ok
+
+    def add_plain_state(st):
+        keys, names, ok, fs, alt = [], [], True, [], []
         for s in sorted(st, key=lambda s: -s.size):
             r, prob = pick(s)
             keys.append(r["key"])
             names.append(name_of(r))
+            fs.append(s.formula)
+            alt.append(plain_alts(s))
             if prob:
                 ok = False
                 slot_problem(s, r, prob)
-        spec_states.append({"label": label_for(names), "calcs": keys})
-        ready_states += ok
+        add_state(keys, names, ok, fs, alt)
 
     for st in without:
         add_plain_state(st)
+    used_big = {id(r) for r, _, _ in big_states}
     for r, kind, others in big_states:
-        keys, names, ok = [r["key"]], [name_of(r)], True
+        keys, names, ok, fs = [r["key"]], [name_of(r)], True, [big.formula]
         if kind == "none":
             ok = False
             names = [f"前駆錯体／TS／生成物（{big.formula}、未計算）"]
+            alt = [[]]
+        else:
+            # 付加体の段の候補：同じ枠で同じ種類（TS か安定構造か）の計算のうち、ほかの段に使っていないもの
+            same = [x for x in big.usable() if (x["n_imag"] == 1) == (kind == "ts")
+                    and (x is r or id(x) not in used_big)]
+            alt = [[cand(x) for x in sorted(same, key=lambda x: x["g"])] if len(same) > 1 else []]
         for s in sorted(others, key=lambda s: -s.size):
             o, prob = pick(s)
             keys.append(o["key"])
             names.append(name_of(o))
+            fs.append(s.formula)
+            alt.append(plain_alts(s))
             if prob:
                 ok = False
                 slot_problem(s, o, prob)
-        spec_states.append({"label": label_for(names), "calcs": keys})
-        ready_states += ok
+        add_state(keys, names, ok, fs, alt)
     for st in after_without:
         add_plain_state(st)
 
@@ -758,7 +840,8 @@ def _describe(conn, tot, states, cls_rows, all_rows) -> dict | None:
     if ts and not after and before:
         add_missing(f"生成物（{big.formula} の安定構造、TS の先）が見つからない")
 
-    r0 = ts[0] if ts else (stable[0] if stable else big.best())
+    shown_ts = [r for r in ordered if kinds.get(id(r)) == "ts"]  # 図に載せた TS（外した TS の名前を題にしない）
+    r0 = (shown_ts or ts)[0] if ts else (stable[0] if stable else big.best())
     ref_big = max(without[0], key=lambda s: s.size).best() if without else None
     gname = (r0["gname"] if ts or stable else None) or (ref_big["gname"] if ref_big else None) or big.formula
     title = f"{gname}：{spec_states[0]['label']} の反応" if spec_states else gname
@@ -770,7 +853,16 @@ def _describe(conn, tot, states, cls_rows, all_rows) -> dict | None:
         screen = {"folder": (r0.get("dir") or "").replace("\\", "/")}
         # 1段だけの比較なので、前駆錯体がないことは「足りないもの」に入れない
         missing = [m for m in missing if not (m.startswith("前駆錯体（") and "TS の手前" in m)]
+    # 反応系を見分ける印（計算が増えても変わりにくいもの）：条件・合計の組成・付加体の組成・基準の状態の組成・フォルダ
+    folders = Counter(_dir_of(r) for r in big.calcs)
+    ref_f = sorted(s.formula for s in without[0]) if without else []
+    sys_key = "|".join([*map(str, cls), _formula_str(Counter(dict(tot[0]))), str(tot[1]), f"{big.formula}/{big.charge}",
+                        "+".join(ref_f), folders.most_common(1)[0][0] if folders else ""])
     return {
+        "key": sys_key,
+        "state_ids": state_ids,
+        "state_ok": state_ok,
+        "alts": alts,
         "screen": screen,
         "title": title,
         "conditions": _pretty_cls(r0),

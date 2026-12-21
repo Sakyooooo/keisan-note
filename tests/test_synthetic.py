@@ -299,3 +299,128 @@ def test_finished_diagram_snapshot(tmp_path):
     compare.save_diagram(conn, did, "図2", spec, finished=False)
     assert not compare.get_diagram(conn, did)["finished"]
     assert [x["id"] for x in compare.list_diagrams(conn) if x["id"] == did]
+
+
+def _two_ts_system(conn):
+    P4 = ("PH3", "PH3", "PH3", "PH3")
+    _insert(conn, "A", _mol("NMe", *P4), -100.0)
+    _insert(conn, "TS", _mol("NMe", "C2H2", *P4[:3]), -79.95, ts=True)
+    _insert(conn, "TS_flip", _mol("NMe", *P4[:2], "C2H2", "PH3"), -79.90, ts=True)  # 別の向きの TS
+    _insert(conn, "prod", _mol("NMeC2H2", *P4[:3]), -80.05)
+    _insert(conn, "ace", _mol("C2H2", metal=False), -20.0, folder="Small")
+    _insert(conn, "PH3", _mol("PH3", metal=False), -40.0, folder="Small")
+    _insert(conn, "PH3_b", _mol("PH3", metal=False)[::-1], -39.99, folder="Small")  # G の高い配座
+    conn.commit()
+
+
+def test_auto_feedback(tmp_path):
+    """「この反応は違う」「この段は要らない」「この計算を使う」を覚えて、次に探すときにも使うこと。"""
+    from backend.model import db
+    from backend.model.autodiagram import find_systems
+    from backend.model.autofeedback import add_feedback, delete_feedback, list_feedback
+    conn = db.connect(tmp_path, tmp_path / "idx.sqlite")
+    _two_ts_system(conn)
+    main = lambda: next(s for s in find_systems(conn) if any("prod" in st["label"] for st in s["spec"]["states"]))
+    sy = main()
+    labels = [st["label"] for st in sy["spec"]["states"]]
+    assert "TS + PH3" in labels and "TS_flip + PH3" in labels, labels
+    assert len(sy["state_ids"]) == len(labels) == len(sy["alts"]) == len(sy["state_ok"])
+    # PH3 の候補は 2 つ（G の低い順）
+    i = labels.index("TS + PH3")
+    assert [c["name"] for c in sy["alts"][i][1]] == ["PH3", "PH3_b"]
+    # この段は要らない
+    add_feedback(conn, "drop_state", sy["key"], {"state_id": sy["state_ids"][labels.index("TS_flip + PH3")]})
+    sy = main()
+    assert [st["label"] for st in sy["spec"]["states"]] == ["A + ace", "TS + PH3", "prod + PH3"]
+    assert sy["dropped"] == 1 and sy["n_states"] == 3
+    # この計算を使う（配位子は G の高い配座を使う）
+    add_feedback(conn, "pin", sy["key"], {"key": "Small/PH3_b"})
+    sy = main()
+    assert [st["label"] for st in sy["spec"]["states"]] == ["A + ace", "TS + PH3_b", "prod + PH3_b"]
+    # この反応は違う → 隠した反応（最後に並ぶ）
+    add_feedback(conn, "hide", sy["key"], {})
+    ss = find_systems(conn)
+    assert main()["hidden"] and ss[-1]["hidden"]
+    for f in list_feedback(conn):
+        delete_feedback(conn, f["id"])
+    sy = main()
+    assert not sy["hidden"] and len(sy["spec"]["states"]) == 4
+
+
+def test_auto_feedback_replace_ts(tmp_path):
+    """付加体の段で別の計算を選ぶと、元の計算はその段から外れ、選んだ計算が使われること。"""
+    from backend.model import db
+    from backend.model.autodiagram import find_systems
+    from backend.model.autofeedback import add_feedback
+    conn = db.connect(tmp_path, tmp_path / "idx.sqlite")
+    _two_ts_system(conn)
+    sy = next(s for s in find_systems(conn) if any("prod" in st["label"] for st in s["spec"]["states"]))
+    add_feedback(conn, "pin", sy["key"], {"key": "Model/TS_flip", "replaces": "Model/TS"})
+    sy = next(s for s in find_systems(conn) if any("prod" in st["label"] for st in s["spec"]["states"]))
+    labels = [st["label"] for st in sy["spec"]["states"]]
+    assert "TS_flip + PH3" in labels and "TS + PH3" not in labels, labels
+
+
+def test_check_finished(tmp_path):
+    """完成形の図と自動の図を段ごとに比べ、一致・足りない段・余分な段・計算違いを出すこと。"""
+    from backend.model import db, compare
+    from backend.model.autodiagram import find_systems
+    from backend.model.autofeedback import check_finished
+    conn = db.connect(tmp_path, tmp_path / "idx.sqlite")
+    _two_ts_system(conn)
+    st = lambda lb, *ks: {"label": lb, "calcs": list(ks)}
+    same = [st("出発", "Model/A", "Small/ace"), st("TS", "Model/TS", "Small/PH3"),
+            st("TS2", "Model/TS_flip", "Small/PH3"), st("生成物", "Model/prod", "Small/PH3")]
+    d1 = compare.save_diagram(conn, None, "一致", {"qty": "G", "std1M": True, "states": same}, finished=True)
+    # TS_flip の段がない・配位子の配座が違う
+    other = [st("出発", "Model/A", "Small/ace"), st("TS", "Model/TS", "Small/PH3_b"), st("生成物", "Model/prod", "Small/PH3")]
+    d2 = compare.save_diagram(conn, None, "違い", {"qty": "G", "std1M": True, "states": other}, finished=True)
+    compare.save_diagram(conn, None, "作業中", {"qty": "G", "std1M": True, "states": other})
+    res = check_finished(conn, find_systems(conn), compare.list_diagrams(conn))
+    assert res["n_finished"] == 2 and res["n_match"] == 1
+    by = {x["diagram_id"]: x for x in res["items"]}
+    assert by[d1]["verdict"] == "match" and by[d1]["n_agree"] == 4
+    x = by[d2]
+    assert x["verdict"] == "diff" and x["missing"] == [] and x["extra"] == ["TS_flip + PH3"]
+    assert x["calc_diff"] == [{"label": "TS", "finished": ["PH3_b"], "auto": ["PH3"]}]
+
+
+def test_map_atoms_reordered_block():
+    """原子の番号の並びをかたまりごと入れ替え、回転・平行移動した構造でも、元の原子に対応づけられること。"""
+    import math
+    import random
+    from backend.model.atommap import map_atoms
+    rnd = random.Random(1)
+    els = ["W", "N", "P", "Cl"] + ["C"] * 30 + ["O"] * 6 + ["H"] * 40
+    ref = []
+    for e in els:
+        while True:  # 原子どうしが近すぎないように置く
+            p = (rnd.uniform(-6, 6), rnd.uniform(-6, 6), rnd.uniform(-6, 6))
+            if all((p[0] - q["x"]) ** 2 + (p[1] - q["y"]) ** 2 + (p[2] - q["z"]) ** 2 > 1.0 for q in ref):
+                break
+        ref.append({"el": e, "x": p[0], "y": p[1], "z": p[2]})
+    order = list(range(len(ref)))
+    order = order[:10] + order[25:40] + order[10:25] + order[40:]  # 15 原子のかたまりを入れ替え
+    c, s = math.cos(0.7), math.sin(0.7)
+    moved = []
+    for k in order:
+        a = ref[k]
+        jit = 0.05 if k == 1 else 0.0  # 反応で少し動いた原子
+        moved.append({"el": a["el"], "x": c * a["x"] - s * a["y"] + 3 + jit, "y": s * a["x"] + c * a["y"] - 1, "z": a["z"] + 2})
+    perm = map_atoms(ref, moved)
+    assert perm is not None
+    assert [order[j] for j in perm] == list(range(len(ref)))
+    assert map_atoms(ref, list(ref)) == list(range(len(ref)))
+
+
+def test_map_atoms_isomer_block_move():
+    """配位子の位置を入れ替えた異性体（重ねても配位子の位置は合わない）でも、原子の並びがかたまりごとの
+    入れ替えだけなら、結合のつながりから対応づけられること。"""
+    from backend.model.atommap import map_atoms
+    ref = [{"el": e, "x": x, "y": y, "z": z} for e, x, y, z in _mol("NMe", "PH3", "C3H4", "PH3")]
+    # C3H4 と 2 つ目の PH3 の位置を入れ替えた異性体。原子の並びは C3H4 のかたまりを最後に回したもの
+    other = [{"el": e, "x": x, "y": y, "z": z} for e, x, y, z in _mol("NMe", "PH3", "PH3", "C3H4")]
+    perm = map_atoms(ref, other)
+    assert perm is not None
+    assert [other[j]["el"] for j in perm] == [a["el"] for a in ref]
+    assert perm[10:17] == list(range(14, 21))  # C3H4 は最後のかたまり
