@@ -355,9 +355,11 @@ export default function ComparePage({ onOpenCalc, incoming, onIncomingUsed, fold
           ))}
           {res && (
             <DiagramFrame res={res} svgRef={svgRef} fname={fname} views={spec.states.map((x) => x.views)} showH={!!spec.showH} structs={spec.structs !== false}>
-              <EnergyDiagram ref={svgRef} res={res} title={cur.title} structs={spec.structs !== false} showH={!!spec.showH} labels={!spec.hideLabels} views={spec.states.map((x) => x.views)} offsets={spec.states.map((x) => x.offset)}
+              {({ width, view }) => (
+              <EnergyDiagram ref={svgRef} width={width} view={view} res={res} title={cur.title} structs={spec.structs !== false} showH={!!spec.showH} labels={!spec.hideLabels} views={spec.states.map((x) => x.views)} offsets={spec.states.map((x) => x.offset)}
             onView={(i, key, v) => setState(i, (x) => { const vs = { ...(x.views || {}) }; if (v) vs[key] = v; else delete vs[key]; x.views = vs; if (!Object.keys(vs).length) delete x.views; })}
             onOffset={(i, o) => setState(i, (x) => { if (o) x.offset = o; else delete x.offset; })} />
+              )}
             </DiagramFrame>
           )}
           {res && spec.structs !== false && res.states.some((x) => x.structures?.length) && (

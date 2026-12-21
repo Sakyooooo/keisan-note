@@ -109,6 +109,7 @@ export default function Viewer3D({ atoms, cubes, source, fchk, title, picks: pic
   const [busy, setBusy] = useState<{ text: string; p: number | null } | null>(null);
   const [viewErr, setViewErr] = useState<string | null>(null);
   const [full, setFull] = useState(false);
+  const wrap = useRef<HTMLDivElement>(null);
   const [glError] = useState(() => webglProblem());
   const cubeCache = useRef<Record<string, string>>({});
   const [head, setHead] = useState<Fchk | null>(null);
@@ -269,11 +270,21 @@ export default function Viewer3D({ atoms, cubes, source, fchk, title, picks: pic
   useEffect(() => {
     const v = viewer.current;
     if (v) setTimeout(() => { v.resize(); v.render(); }, 30);
-    if (!full) return;
+    if (!full) {
+      if (document.fullscreenElement && document.fullscreenElement === wrap.current) document.exitFullscreen().catch(() => {});
+      return;
+    }
+    // ブラウザの全画面にもする（タブやアドレス欄も隠す）。できなければ画面いっぱいの重ね表示のまま
+    wrap.current?.requestFullscreen?.().catch(() => {});
+    const onFs = () => {
+      if (!document.fullscreenElement) setFull(false);
+      else setTimeout(() => { v?.resize(); v?.render(); }, 30);
+    };
+    document.addEventListener("fullscreenchange", onFs);
     const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setFull(false); };
     window.addEventListener("keydown", onKey);
     document.body.style.overflow = "hidden";
-    return () => { window.removeEventListener("keydown", onKey); document.body.style.overflow = ""; };
+    return () => { window.removeEventListener("keydown", onKey); document.removeEventListener("fullscreenchange", onFs); document.body.style.overflow = ""; };
   }, [full]);
 
   const [msg, setMsg] = useState<{ text: string; err?: boolean } | null>(null);
@@ -343,7 +354,7 @@ export default function Viewer3D({ atoms, cubes, source, fchk, title, picks: pic
   }
 
   return (
-    <div className={`viewer-wrap ${full ? "viewer-full" : ""}`} role={full ? "dialog" : undefined} aria-modal={full || undefined} aria-label={full ? "3D 構造（最大化）" : undefined}>
+    <div ref={wrap} className={`viewer-wrap ${full ? "viewer-full" : ""}`} role={full ? "dialog" : undefined} aria-modal={full || undefined} aria-label={full ? "3D 構造（最大化）" : undefined}>
       <div className="viewer" ref={box} aria-label="3D構造（ドラッグで回転・ホイールで拡大）">
         {!atoms && mode === "structure" && <div className="viewer-empty">構造がありません（log・fchk・座標入りの .com がない）</div>}
         {busy && <ProgressRing text={busy.text} p={busy.p} />}

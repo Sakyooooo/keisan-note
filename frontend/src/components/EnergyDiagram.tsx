@@ -25,8 +25,19 @@ function splitLabel(s: string): string[] {
 
 export type MolViews = Record<string, View>;
 export type Offset = { x: number; y: number };
+/** 図の高さ（構造を載せるときは高くする） */
+export function diagramHeight(res: DiagramResult, structs = true) {
+  return structs && res.states.some((s) => s.structures && s.structures.length) ? H1 : H0;
+}
+export const DIAGRAM_W = W;
+export type ViewBox = { x: number; y: number; w: number; h: number };
+
 type Props = {
   res: DiagramResult; title: string; structs?: boolean; showH?: boolean;
+  /** 図の横幅（viewBox の単位）。全画面では画面の縦横比に合わせて広げる */
+  width?: number;
+  /** 拡大しているときに見せる範囲（viewBox）。null なら全体 */
+  view?: ViewBox | null;
   /** false で各段の名前（状態のラベル）を描かない */
   labels?: boolean;
   views?: (MolViews | undefined)[]; offsets?: (Offset | undefined)[];
@@ -142,7 +153,8 @@ function arrange(sz: Sz[], W: number, H: number) {
 }
 
 const EnergyDiagram = forwardRef<SVGSVGElement, Props>(function EnergyDiagram(
-  { res, title, structs = true, showH = false, labels = true, views = [], offsets = [], onView, onOffset }, ref) {
+  { res, title, structs = true, showH = false, labels = true, views = [], offsets = [], onView, onOffset, width, view }, ref) {
+  const W = Math.max(DIAGRAM_W, Math.round(width || DIAGRAM_W));
   const withMol = structs && res.states.some((s) => s.structures && s.structures.length);
   const interactive = !!onView;
   // ドラッグ中の一時的な向き・位置（離したときに保存する）
@@ -162,7 +174,8 @@ const EnergyDiagram = forwardRef<SVGSVGElement, Props>(function EnergyDiagram(
     (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
     const r = svgEl.current?.getBoundingClientRect();
     drag.current = { i, key, move: e.shiftKey, x0: e.clientX, y0: e.clientY, m0: viewMat(views[i]?.[key]), off0: offsets[i] || { x: 0, y: 0 },
-      k: r && r.width ? W / r.width : 1 };
+      // 画面の 1 px が図の何単位か（拡大していると小さくなる）
+      k: r && r.width ? (svgEl.current?.viewBox.baseVal.width || W) / r.width : 1 };
   };
   const onMove = (e: React.PointerEvent) => {
     const d = drag.current;
@@ -207,7 +220,7 @@ const EnergyDiagram = forwardRef<SVGSVGElement, Props>(function EnergyDiagram(
   const fmt = (v: number) => (v < 0 ? "−" : "") + Math.abs(v).toFixed(1);
 
   return (
-    <svg ref={setRef} onPointerMove={interactive ? onMove : undefined} onPointerUp={interactive ? onUp : undefined} onPointerCancel={interactive ? onUp : undefined} viewBox={`0 0 ${W} ${H}`} xmlns="http://www.w3.org/2000/svg" className="ediag" role="img"
+    <svg ref={setRef} onPointerMove={interactive ? onMove : undefined} onPointerUp={interactive ? onUp : undefined} onPointerCancel={interactive ? onUp : undefined} viewBox={view ? `${view.x} ${view.y} ${view.w} ${view.h}` : `0 0 ${W} ${H}`} data-full={`0 0 ${W} ${H}`} xmlns="http://www.w3.org/2000/svg" className="ediag" role="img"
       aria-label={`${ylabel} の反応エネルギー図：` + pts.map((p) => `${p.label} ${p.v === null ? "値なし" : fmt(p.v)}`).join("、")}
       style={{ fontFamily: "'Segoe UI', 'Yu Gothic UI', 'Meiryo', 'Hiragino Sans', sans-serif" }}>
       <rect x="0" y="0" width={W} height={H} fill="#FFFFFF" />
@@ -237,7 +250,7 @@ const EnergyDiagram = forwardRef<SVGSVGElement, Props>(function EnergyDiagram(
         if (!sts.length || p.v === null) return null;
         const v = p.v;
         const nl = labels ? splitLabel(p.label).length : 0;
-        const w = Math.min(slot * 0.98, 300);
+        const w = Math.min(slot * 0.98, 300 * Math.max(1, Math.min(2, slot / 192)));
         const aboveTop = M.t - 6, aboveBot = y(v) - 40;
         const belowTop = nl ? y(v) + 28 + (nl - 1) * 19 + 12 : y(v) + 16, belowBot = M.t + ph + 4;
         const up = aboveBot - aboveTop >= belowBot - belowTop;
@@ -292,22 +305,33 @@ const EnergyDiagram = forwardRef<SVGSVGElement, Props>(function EnergyDiagram(
 
 export default EnergyDiagram;
 
+/** 書き出し用：拡大していても図全体（data-full の範囲）の SVG 文字列と大きさ */
+function fullSvg(svg: SVGSVGElement): { text: string; w: number; h: number } {
+  const c = svg.cloneNode(true) as SVGSVGElement;
+  const full = svg.getAttribute("data-full");
+  if (full) c.setAttribute("viewBox", full);
+  c.removeAttribute("data-full");
+  const [, , w, h] = (full || `0 0 ${W} ${H0}`).split(/\s+/).map(Number);
+  c.setAttribute("width", String(w));
+  c.setAttribute("height", String(h));
+  return { text: new XMLSerializer().serializeToString(c), w, h };
+}
+
 export function downloadSvg(svg: SVGSVGElement, name: string) {
-  const s = new XMLSerializer().serializeToString(svg);
+  const s = fullSvg(svg).text;
   const blob = new Blob(['<?xml version="1.0" encoding="UTF-8"?>\n' + s], { type: "image/svg+xml" });
   trigger(URL.createObjectURL(blob), name + ".svg");
 }
 
-/** 図を PNG にする（scale 倍の解像度、白地） */
+/** 図を PNG にする（scale 倍の解像度、白地）。拡大していても図全体 */
 export function svgToPng(svg: SVGSVGElement, scale = 2): Promise<Blob> {
-  const s = new XMLSerializer().serializeToString(svg);
-  const H = svg.viewBox.baseVal.height || H0;
+  const { text, w, h } = fullSvg(svg);
   return new Promise((resolve, reject) => {
     const img = new Image();
     img.onload = () => {
       const c = document.createElement("canvas");
-      c.width = W * scale;
-      c.height = H * scale;
+      c.width = w * scale;
+      c.height = h * scale;
       const ctx = c.getContext("2d")!;
       ctx.fillStyle = "#fff";
       ctx.fillRect(0, 0, c.width, c.height);
@@ -315,7 +339,7 @@ export function svgToPng(svg: SVGSVGElement, scale = 2): Promise<Blob> {
       c.toBlob((b) => (b ? resolve(b) : reject(new Error("PNG を作れませんでした"))), "image/png");
     };
     img.onerror = () => reject(new Error("PNG を作れませんでした"));
-    img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(s);
+    img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(text);
   });
 }
 

@@ -318,3 +318,6 @@ button.linklike:hover { text-decoration: underline; }
 .folder-table td.name { white-space: nowrap; }
 .folder-table tr.folder-open > td { overflow: visible; white-space: normal; }
 .folder-table tr.folder-open .lineage { min-width: 0; }
+.ediag-body.pannable { cursor: grab; }
+.ediag-body.pannable:active { cursor: grabbing; }
+.ediag-full .ediag-body, .ediag-frame:fullscreen .ediag-body { overflow: hidden; touch-action: none; }
