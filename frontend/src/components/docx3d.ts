@@ -162,12 +162,10 @@ function model(p: Part, glb: string, png: string, w: number, h: number) {
     + "</am3d:model3d></a:graphicData>";
 }
 
-/** 図全体を .docx にする */
-export async function diagramDocx(svg: SVGSVGElement, res: DiagramResult, views: (MolViews | undefined)[], showH: boolean): Promise<Uint8Array> {
+/** 図を、線・数値・名前の画像 1 枚（back）と、構造の 3D モデル（parts）に分ける。emu は図の 1 単位の長さ */
+async function split(svg: SVGSVGElement, res: DiagramResult, views: (MolViews | undefined)[], showH: boolean, maxWcm: number, maxHcm: number) {
   const { el, w, h } = fullSvg(svg);
-  const maxW = (PAGE.w - 2 * PAGE.m) * EMU_CM, maxH = (PAGE.h - 2 * PAGE.m - 0.8) * EMU_CM;
-  const emu = Math.min(maxW / w, maxH / h); // 図の 1 単位の長さ
-  const E = (v: number) => Math.round(v * emu);
+  const emu = Math.min((maxWcm * EMU_CM) / w, (maxHcm * EMU_CM) / h);
   const parts: Part[] = [];
   for (const g of Array.from(el.querySelectorAll("[data-mol]"))) {
     const p = await molPart(g, res, views, showH, emu);
@@ -177,6 +175,13 @@ export async function diagramDocx(svg: SVGSVGElement, res: DiagramResult, views:
     Array.from(g.children).forEach((c) => { if (c.tagName.toLowerCase() !== "rect") c.remove(); });
   }
   const back = await bytesOf(await svgTextToPng(new XMLSerializer().serializeToString(el), w, h, 3, "#fff"));
+  return { w, h, emu, back, parts };
+}
+
+/** 図全体を .docx にする */
+export async function diagramDocx(svg: SVGSVGElement, res: DiagramResult, views: (MolViews | undefined)[], showH: boolean): Promise<Uint8Array> {
+  const { w, h, emu, back, parts } = await split(svg, res, views, showH, PAGE.w - 2 * PAGE.m, PAGE.h - 2 * PAGE.m - 0.8);
+  const E = (v: number) => Math.round(v * emu);
   const R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
   const rels = [`<Relationship Id="rId1" Type="${R}/image" Target="media/image0.png"/>`];
   const files: [string, Uint8Array][] = [["word/media/image0.png", back]];
@@ -203,4 +208,89 @@ export async function diagramDocx(svg: SVGSVGElement, res: DiagramResult, views:
     ["word/_rels/document.xml.rels", enc(xml(`<Relationships xmlns="${RELS}">${rels.join("")}</Relationships>`))],
     ...files,
   ]);
+}
+
+// ---------------------------------------------------------------- クリップボード用の HTML
+
+const DML = "http://schemas.openxmlformats.org/drawingml/2006/main";
+const CANVAS = "http://schemas.openxmlformats.org/drawingml/2006/lockedCanvas";
+const REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+const PT = 12700; // 1 pt の EMU
+
+function base64(b: Uint8Array) {
+  let s = "";
+  for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode(...b.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+
+type Box = { x: number; y: number; w: number; h: number; id: number; name: string };
+
+/** Word が HTML の図形に付ける o:gfxdata（図形 1 つぶんの OOXML を zip にしたもの）。inner は lockedCanvas の中身 */
+async function gfxdata(o: Box, inner: string, rels: string, media: [string, Uint8Array][]) {
+  const x = `<a:off x="${o.x}" y="${o.y}"/><a:ext cx="${o.w}" cy="${o.h}"/>`;
+  const drawing = `<a:graphic xmlns:a="${DML}"><a:graphicData uri="${CANVAS}"><lc:lockedCanvas xmlns:lc="${CANVAS}"><a:nvGrpSpPr><a:cNvPr id="0" name=""/><a:cNvGrpSpPr/></a:nvGrpSpPr>`
+    + `<a:grpSpPr><a:xfrm>${x}<a:chOff x="${o.x}" y="${o.y}"/><a:chExt cx="${o.w}" cy="${o.h}"/></a:xfrm></a:grpSpPr>${inner}</lc:lockedCanvas></a:graphicData></a:graphic>`;
+  const PKG = "http://schemas.openxmlformats.org/package/2006";
+  return base64(await zip([
+    ["[Content_Types].xml", enc(xml(`<Types xmlns="${PKG}/content-types"><Default Extension="glb" ContentType="model/gltf.binary"/><Default Extension="png" ContentType="image/png"/>`
+      + `<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>`
+      + `<Override PartName="/clipboard/drawings/drawing1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/></Types>`))],
+    ["_rels/.rels", enc(xml(`<Relationships xmlns="${PKG}/relationships"><Relationship Id="rId1" Type="${REL}/drawing" Target="clipboard/drawings/drawing1.xml"/></Relationships>`))],
+    ["clipboard/drawings/drawing1.xml", enc(xml(drawing))],
+    ["clipboard/drawings/_rels/drawing1.xml.rels", enc(xml(`<Relationships xmlns="${PKG}/relationships">${rels}</Relationships>`))],
+    ...media,
+  ]));
+}
+
+function vshape(o: Box, z: number, gfx: string, png: Uint8Array, wrap = "") {
+  const pt = (v: number) => (v / PT).toFixed(2) + "pt";
+  return `<v:shape id="kn${o.id}" o:spid="_x0000_s${2000 + o.id}" type="#_x0000_t75" alt="${esc(o.name)}" style='position:absolute;margin-left:${pt(o.x)};margin-top:${pt(o.y)};`
+    + `width:${pt(o.w)};height:${pt(o.h)};z-index:${z};visibility:visible;mso-wrap-distance-left:0;mso-wrap-distance-top:0;mso-wrap-distance-right:0;mso-wrap-distance-bottom:0;`
+    + `mso-position-horizontal:absolute;mso-position-horizontal-relative:text;mso-position-vertical:absolute;mso-position-vertical-relative:text' o:gfxdata="${gfx}">`
+    + `<v:imagedata src="data:image/png;base64,${base64(png)}" o:title=""/>${wrap}</v:shape>`;
+}
+
+const SHAPETYPE = '<v:shapetype id="_x0000_t75" coordsize="21600,21600" o:spt="75" o:preferrelative="t" path="m@4@5l@4@11@9@11@9@5xe" filled="f" stroked="f"><v:stroke joinstyle="miter"/>'
+  + '<v:formulas><v:f eqn="if lineDrawn pixelLineWidth 0"/><v:f eqn="sum @0 1 0"/><v:f eqn="sum 0 0 @1"/><v:f eqn="prod @2 1 2"/><v:f eqn="prod @3 21600 pixelWidth"/>'
+  + '<v:f eqn="prod @3 21600 pixelHeight"/><v:f eqn="sum @0 0 1"/><v:f eqn="prod @6 1 2"/><v:f eqn="prod @7 21600 pixelWidth"/><v:f eqn="sum @8 21600 0"/>'
+  + '<v:f eqn="prod @7 21600 pixelHeight"/><v:f eqn="sum @10 21600 0"/></v:formulas><v:path o:extrusionok="f" gradientshapeok="t" o:connecttype="rect"/><o:lock v:ext="edit" aspectratio="t"/></v:shapetype>';
+
+/** 図全体を、Word に貼ると構造が 3D モデルに戻る HTML にする。Word が自分で書く HTML（VML の図形＋o:gfxdata）と同じ形。
+ *  Word 以外に貼ったときは、gfxdata を読めないので図全体の画像（png）になる。 */
+export async function diagramHtml(svg: SVGSVGElement, res: DiagramResult, views: (MolViews | undefined)[], showH: boolean, widthCm: number, whole: Uint8Array): Promise<string> {
+  const { w, h, emu, back, parts } = await split(svg, res, views, showH, widthCm, 24);
+  const E = (v: number) => Math.round(v * emu);
+  const bg: Box = { x: 0, y: 0, w: E(w), h: E(h), id: 1, name: "エネルギー図" };
+  const at = (o: Box) => `<a:xfrm><a:off x="${o.x}" y="${o.y}"/><a:ext cx="${o.w}" cy="${o.h}"/></a:xfrm>`;
+  const img = (id: string, n: string) => `<Relationship Id="${id}" Type="${REL}/image" Target="../media/${n}"/>`;
+  const shapes = [vshape(bg, 1, await gfxdata(bg,
+    `<a:pic><a:nvPicPr><a:cNvPr id="1" name="${bg.name}"/><a:cNvPicPr/></a:nvPicPr><a:blipFill><a:blip xmlns:r="${REL}" r:embed="rId1"/><a:stretch><a:fillRect/></a:stretch></a:blipFill>`
+    + `<a:spPr>${at(bg)}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></a:spPr></a:pic>`,
+    img("rId1", "image1.png"), [["clipboard/media/image1.png", back]]), back, '<w:wrap type="topAndBottom"/>')];
+  for (const [n, p] of parts.entries()) {
+    const o: Box = { x: E(p.x), y: E(p.y), w: E(p.w), h: E(p.h), id: n + 2, name: `3D ${p.name}` };
+    const g = model(p, "rId1", "rId2", o.w, o.h).replace("<am3d:model3d ", `<am3d:model3d xmlns:am3d="http://schemas.microsoft.com/office/drawing/2017/model3d" xmlns:r="${REL}" `);
+    shapes.push(vshape(o, 100 + n, await gfxdata(o,
+      `<a:graphicFrame><a:nvGraphicFramePr><a:cNvPr id="${o.id}" name="${esc(o.name)}"/><a:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect="1"/></a:cNvGraphicFramePr></a:nvGraphicFramePr>`
+      + `<a:graphic>${g}</a:graphic>${at(o)}</a:graphicFrame>`,
+      `<Relationship Id="rId1" Type="http://schemas.microsoft.com/office/2017/06/relationships/model3d" Target="../media/model3d1.glb"/>` + img("rId2", "image1.png"),
+      [["clipboard/media/image1.png", p.png], ["clipboard/media/model3d1.glb", p.glb]]), p.png));
+  }
+  const px = Math.round(bg.w / 9525);
+  return '<html xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w="urn:schemas-microsoft-com:office:word" xmlns="http://www.w3.org/TR/REC-html40">'
+    + `<body><p class=MsoNormal><!--[if gte vml 1]>${SHAPETYPE}${shapes.join("")}<![endif]--><![if !vml]><img width=${px} height=${Math.round(bg.h / 9525)} src="data:image/png;base64,${base64(whole)}"><![endif]></p></body></html>`;
+}
+
+/** 手を加えずに HTML をクリップボードへ入れる（navigator.clipboard は Word 用の部分を消してしまう）。ボタンを押した直後でないと false */
+export function copyHtml(html: string, plain: string): boolean {
+  let done = false;
+  const on = (e: ClipboardEvent) => {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    e.clipboardData?.setData("text/html", html);
+    e.clipboardData?.setData("text/plain", plain);
+    done = true;
+  };
+  document.addEventListener("copy", on, true);
+  try { return document.execCommand("copy") && done; } finally { document.removeEventListener("copy", on, true); }
 }

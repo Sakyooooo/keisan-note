@@ -2,7 +2,7 @@ import { ReactNode, useEffect, useRef, useState } from "react";
 import { DiagramResult } from "../api";
 import { IS_WEB } from "../web/host";
 import { diagramHeight, DIAGRAM_W, diagramRows, diagramWidth, downloadPng, downloadSvg, svgToPng, ViewBox } from "./EnergyDiagram";
-import { diagramDocx, DOCX_TYPE } from "./docx3d";
+import { copyHtml, diagramDocx, diagramHtml, DOCX_TYPE } from "./docx3d";
 import { copyImage, diagramGlb } from "./export3d";
 import { downloadBytes } from "./glb";
 import { View } from "./molview";
@@ -156,7 +156,28 @@ export default function DiagramFrame({ res, svgRef, fname, views, showH, structs
     if (IS_WEB) return;
     fetch("/api/word").then((r) => (r.ok ? r.json() : null)).then((j) => setWordCopy(!!j?.available)).catch(() => {});
   }, []);
+  // 作るのに時間がかかって、ブラウザが「押した直後」と見なさなくなったときに、もう一度押してもらうための控え
+  const ready = useRef<string | null>(null);
+  const copyWeb = async () => {
+    const svg = svgRef.current;
+    if (!svg) return;
+    setBusy("copy");
+    try {
+      const html = ready.current || await diagramHtml(svg, res, views, showH, 16, new Uint8Array(await (await svgToPng(svg, 2)).arrayBuffer()));
+      if (copyHtml(html, fname)) {
+        ready.current = null;
+        setMsg({ text: "コピーしました。貼りたい Word の文書で Ctrl+V を押してください", long: true });
+      } else {
+        ready.current = html;
+        setMsg({ text: "準備ができました。もう一度「回せる図をコピー」を押してください", long: true });
+      }
+    } catch (e) {
+      setMsg({ text: `コピーできませんでした：${String((e as Error).message || e)}`, err: true });
+    } finally { setBusy(false); }
+  };
+  useEffect(() => { ready.current = null; }, [res, views, showH]);
   const copy3d = async () => {
+    if (!wordCopy) return copyWeb();
     const svg = svgRef.current;
     if (!svg) return;
     setBusy("copy");
@@ -210,7 +231,7 @@ export default function DiagramFrame({ res, svgRef, fname, views, showH, structs
         <button type="button" onClick={() => svgRef.current && downloadSvg(svgRef.current, fname)}
           title="拡大しても荒れない図（SVG）を保存します。Word の「挿入 → 画像」で入れられます">SVG</button>
         <button type="button" onClick={() => svgRef.current && downloadPng(svgRef.current, fname)} title="画像（PNG）を保存します">PNG</button>
-        {hasMol && wordCopy && (
+        {hasMol && (
           <button type="button" onClick={copy3d} disabled={!!busy} title="構造をマウスで回せる 3D モデルのまま、エネルギー図をコピーします。貼りたい Word の文書で Ctrl+V を押すだけです（コピーには Word を使います）">
             {busy === "copy" ? "コピー中…" : "回せる図をコピー"}
           </button>
