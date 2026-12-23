@@ -356,9 +356,10 @@ export default function ComparePage({ onOpenCalc, incoming, onIncomingUsed, fold
             <div className="muted small">完成形として保存したときの値と同じです。</div>
           ))}
           {res && (
-            <DiagramFrame res={res} svgRef={svgRef} fname={fname} views={spec.states.map((x) => x.views)} showH={!!spec.showH} structs={spec.structs !== false}>
-              {({ width, view }) => (
-              <EnergyDiagram ref={svgRef} width={width} view={view} res={res} title={cur.title} structs={spec.structs !== false} showH={!!spec.showH} labels={!spec.hideLabels} views={spec.states.map((x) => x.views)} offsets={spec.states.map((x) => x.offset)}
+            <DiagramFrame res={res} svgRef={svgRef} fname={fname} views={spec.states.map((x) => x.views)} showH={!!spec.showH} structs={spec.structs !== false}
+              rows={spec.rows} onRows={(n) => edit((s) => ({ ...s, rows: n }))}>
+              {({ width, height, rows, view }) => (
+              <EnergyDiagram ref={svgRef} width={width} height={height} rows={rows} view={view} res={res} title={cur.title} structs={spec.structs !== false} showH={!!spec.showH} labels={!spec.hideLabels} views={spec.states.map((x) => x.views)} offsets={spec.states.map((x) => x.offset)}
             onView={(i, key, v) => setState(i, (x) => { const vs = { ...(x.views || {}) }; if (v) vs[key] = v; else delete vs[key]; x.views = vs; if (!Object.keys(vs).length) delete x.views; })}
             onOffset={(i, o) => setState(i, (x) => { if (o) x.offset = o; else delete x.offset; })} />
               )}
