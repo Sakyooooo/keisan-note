@@ -1,6 +1,6 @@
 import { ReactNode, useEffect, useRef, useState } from "react";
 import { DiagramResult } from "../api";
-import { diagramHeight, DIAGRAM_W, downloadPng, downloadSvg, svgToPng, ViewBox } from "./EnergyDiagram";
+import { diagramHeight, DIAGRAM_W, diagramWidth, downloadPng, downloadSvg, svgToPng, ViewBox } from "./EnergyDiagram";
 import { copyImage, diagramGlb } from "./export3d";
 import { downloadBytes } from "./glb";
 import { View } from "./molview";
@@ -21,9 +21,12 @@ export default function DiagramFrame({ res, svgRef, fname, views, showH, structs
   const H = diagramHeight(res, structs);
   const [bodySize, setBodySize] = useState<{ w: number; h: number } | null>(null);
   const [zoom, setZoom] = useState<{ s: number; cx: number; cy: number }>({ s: 1, cx: 0, cy: 0 });
+  const baseW = diagramWidth(res);
   const width = full && bodySize && bodySize.h > 0
-    ? Math.max(DIAGRAM_W, Math.min(DIAGRAM_W * 3, Math.round((H * bodySize.w) / bodySize.h)))
-    : DIAGRAM_W;
+    ? Math.max(baseW, Math.min(DIAGRAM_W * 3, Math.round((H * bodySize.w) / bodySize.h)))
+    : baseW;
+  // 段が多い図は、縮めずに横スクロールで見せる（全画面では全体を収める）
+  const wide = !full && baseW > DIAGRAM_W ? (baseW / DIAGRAM_W) * 100 : null;
   const clampView = (s: number, cx: number, cy: number): ViewBox | null => {
     if (s <= 1.0001) return null;
     const w = width / s, h = H / s;
@@ -181,12 +184,13 @@ export default function DiagramFrame({ res, svgRef, fname, views, showH, structs
             <span className="muted small">ホイールで拡大・縮小、拡大中は背景をドラッグで移動</span>
           </>
         )}
+        {wide && <span className="muted small">段が多いので、横にスクロールして見られます</span>}
         {msg && <span className={`ediag-msg small ${msg.err ? "err" : ""}`} role="status">{msg.text}</span>}
       </div>
-      <div className={`ediag-body ${full && zoom.s > 1 ? "pannable" : ""} ${pan.current ? "panning" : ""}`} ref={body}
+      <div className={`ediag-body ${full && zoom.s > 1 ? "pannable" : ""} ${wide ? "ediag-scroll" : ""} ${pan.current ? "panning" : ""}`} ref={body}
         onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}
         onDoubleClick={(e) => { if (full && !e.defaultPrevented && (e.target as Element).closest("g[style]") === null) setZoom({ s: 1, cx: width / 2, cy: H / 2 }); }}>
-        {children({ width, view })}
+        {wide ? <div style={{ width: `${wide}%` }}>{children({ width, view })}</div> : children({ width, view })}
       </div>
     </div>
   );

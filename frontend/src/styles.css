@@ -354,3 +354,4 @@ button.linklike:hover { text-decoration: underline; }
 .tour-block.dim { background: rgba(15, 23, 32, 0.62); }
 .tour-points { margin: -4px 0 10px; padding-left: 18px; font-size: 12.5px; line-height: 1.65; color: var(--text); }
 .tour-points li + li { margin-top: 2px; }
+.ediag-body.ediag-scroll { overflow-x: auto; }

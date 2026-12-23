@@ -945,10 +945,10 @@ def _describe_chain(seq, links, sl, by_vec, related, all_rows, cls, prefer) -> d
                 names.append((_name_of(c), c["key"]))
             keys += [c["key"]] * count[id(s)]
             fs += [s.formula] * count[id(s)]
-            alt += [al] * count[id(s)]
+            alt += [al] + [[]] * (count[id(s)] - 1)  # 同じ化学種の 2 つ目からは候補を繰り返さない
         st = {"label": " + ".join(n for n, _ in names), "calcs": keys}
-        # 構造は、その段で名前を出した化学種だけ載せる（待っているだけの基質・配位子は載せない）
-        hide = sorted({k for k in keys} - {k for _, k in names})
+        # 構造は、その段で名前を出した化学種だけ載せる（待っているだけの基質・配位子と、2 つ以上ある化学種は載せない）
+        hide = sorted({k for k in keys} - {k for _, k in names if k == keys[0] or keys.count(k) == 1})
         if hide:
             st["hide"] = hide
         spec_states.append(st)
