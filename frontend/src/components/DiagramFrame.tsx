@@ -1,11 +1,13 @@
 import { ReactNode, useEffect, useRef, useState } from "react";
 import { DiagramResult } from "../api";
-import { IS_WEB } from "../web/host";
 import { diagramHeight, DIAGRAM_W, diagramRows, diagramWidth, downloadPng, downloadSvg, svgToPng, ViewBox } from "./EnergyDiagram";
 import { copyHtml, diagramDocx, diagramHtml, DOCX_TYPE } from "./docx3d";
 import { copyImage, diagramGlb } from "./export3d";
 import { downloadBytes } from "./glb";
 import { View } from "./molview";
+
+/** Word の標準の余白で、本文に入る図の大きさ（cm） */
+const PAPER = { tate: { w: 15, h: 22 }, yoko: { w: 24.5, h: 14.5 } };
 
 /** エネルギー図のまわり：全画面表示と、Word に貼るための書き出し（画像のコピー・SVG・PNG・3D モデル .glb） */
 export default function DiagramFrame({ res, svgRef, fname, views, showH, structs, rows: wantRows, onRows, children }: {
@@ -150,20 +152,16 @@ export default function DiagramFrame({ res, svgRef, fname, views, showH, structs
 
   const hasMol = structs && res.states.some((s) => s.structures && s.structures.length);
   const [busy, setBusy] = useState<false | "copy" | "save">(false);
-  // パソコン版（Windows）では、Word に頼んで「コピーした状態」にできる
-  const [wordCopy, setWordCopy] = useState(false);
-  useEffect(() => {
-    if (IS_WEB) return;
-    fetch("/api/word").then((r) => (r.ok ? r.json() : null)).then((j) => setWordCopy(!!j?.available)).catch(() => {});
-  }, []);
+  // 貼る先の用紙。はみ出さないように、標準の余白の本文に収まる大きさでコピーする
+  const [paper, setPaper] = useState<keyof typeof PAPER>("tate");
   // 作るのに時間がかかって、ブラウザが「押した直後」と見なさなくなったときに、もう一度押してもらうための控え
   const ready = useRef<string | null>(null);
-  const copyWeb = async () => {
+  const copy3d = async () => {
     const svg = svgRef.current;
     if (!svg) return;
     setBusy("copy");
     try {
-      const html = ready.current || await diagramHtml(svg, res, views, showH, 16, new Uint8Array(await (await svgToPng(svg, 2)).arrayBuffer()));
+      const html = ready.current || await diagramHtml(svg, res, views, showH, PAPER[paper], new Uint8Array(await (await svgToPng(svg, 2)).arrayBuffer()));
       if (copyHtml(html, fname)) {
         ready.current = null;
         setMsg({ text: "コピーしました。貼りたい Word の文書で Ctrl+V を押してください", long: true });
@@ -175,22 +173,7 @@ export default function DiagramFrame({ res, svgRef, fname, views, showH, structs
       setMsg({ text: `コピーできませんでした：${String((e as Error).message || e)}`, err: true });
     } finally { setBusy(false); }
   };
-  useEffect(() => { ready.current = null; }, [res, views, showH]);
-  const copy3d = async () => {
-    if (!wordCopy) return copyWeb();
-    const svg = svgRef.current;
-    if (!svg) return;
-    setBusy("copy");
-    try {
-      const bytes = await diagramDocx(svg, res, views, showH);
-      const r = await fetch("/api/word/copy", { method: "POST", headers: { "Content-Type": DOCX_TYPE }, body: bytes });
-      const j = await r.json().catch(() => null);
-      if (!r.ok) throw new Error(j?.detail || `エラー ${r.status}`);
-      setMsg({ text: j.word === "started" ? "コピーしました。いま開いた Word で Ctrl+V を押すと貼れます" : "コピーしました。貼りたい Word の文書で Ctrl+V を押してください", long: true });
-    } catch (e) {
-      setMsg({ text: `コピーできませんでした：${String((e as Error).message || e)}`, err: true });
-    } finally { setBusy(false); }
-  };
+  useEffect(() => { ready.current = null; }, [res, views, showH, paper, rows, structs, width, H]);
   const docx = async () => {
     const svg = svgRef.current;
     if (!svg) return;
@@ -232,9 +215,15 @@ export default function DiagramFrame({ res, svgRef, fname, views, showH, structs
           title="拡大しても荒れない図（SVG）を保存します。Word の「挿入 → 画像」で入れられます">SVG</button>
         <button type="button" onClick={() => svgRef.current && downloadPng(svgRef.current, fname)} title="画像（PNG）を保存します">PNG</button>
         {hasMol && (
-          <button type="button" onClick={copy3d} disabled={!!busy} title="構造をマウスで回せる 3D モデルのまま、エネルギー図をコピーします。貼りたい Word の文書で Ctrl+V を押すだけです（コピーには Word を使います）">
+          <button type="button" onClick={copy3d} disabled={!!busy} title="構造をマウスで回せる 3D モデルのまま、エネルギー図をコピーします。貼りたい Word の文書で Ctrl+V を押すだけです">
             {busy === "copy" ? "コピー中…" : "回せる図をコピー"}
           </button>
+        )}
+        {hasMol && (
+          <select value={paper} onChange={(e) => setPaper(e.target.value as keyof typeof PAPER)} aria-label="貼る先の用紙" title="回せる図を、貼る先の用紙に収まる大きさでコピーします">
+            <option value="tate">A4 縦に合わせる</option>
+            <option value="yoko">A4 横に合わせる</option>
+          </select>
         )}
         {hasMol && (
           <button type="button" onClick={docx} disabled={!!busy} title="エネルギー図を Word ファイルにします。構造は 1 つずつ 3D モデルなので、Word の中でマウスで回せます。開いて全部を選んでコピーすれば、ほかの文書にも貼れます">

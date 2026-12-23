@@ -1,7 +1,6 @@
 // エネルギー図を、構造が回せる 3D モデルのままの Word 文書（.docx）にする。
-// ブラウザのクリップボードには画像と文字しか入れられず、3D モデルをじかに Word へ貼れない。そこで、図の線・数値・名前は
-// 1 枚の画像、構造は 1 つずつ Word の 3D モデル（am3d:model3d）として重ねた文書を作る。開いて全部を選んでコピーすれば、
-// ほかの Word 文書に回せる状態のまま貼れる。
+// または、Word に貼るとそうなる HTML としてコピーする。どちらも、図の線・数値・名前は 1 枚の画像、構造は 1 つずつ
+// Word の 3D モデル（am3d:model3d）として、その上に重ねる。
 import { DiagramResult } from "../api";
 import { fullSvg, svgTextToPng } from "./EnergyDiagram";
 import { addMolecule, Scene } from "./glb";
@@ -223,6 +222,9 @@ function base64(b: Uint8Array) {
   return btoa(s);
 }
 
+/** gfxdata の base64。Word は 76 文字ごとの CRLF（最後にも）がないと読まない。コピーの途中で改行が変わらないように文字参照で書く */
+const wrap76 = (s: string) => s.replace(/.{1,76}/g, "$&&#13;&#10;");
+
 type Box = { x: number; y: number; w: number; h: number; id: number; name: string };
 
 /** Word が HTML の図形に付ける o:gfxdata（図形 1 つぶんの OOXML を zip にしたもの）。inner は lockedCanvas の中身 */
@@ -231,7 +233,7 @@ async function gfxdata(o: Box, inner: string, rels: string, media: [string, Uint
   const drawing = `<a:graphic xmlns:a="${DML}"><a:graphicData uri="${CANVAS}"><lc:lockedCanvas xmlns:lc="${CANVAS}"><a:nvGrpSpPr><a:cNvPr id="0" name=""/><a:cNvGrpSpPr/></a:nvGrpSpPr>`
     + `<a:grpSpPr><a:xfrm>${x}<a:chOff x="${o.x}" y="${o.y}"/><a:chExt cx="${o.w}" cy="${o.h}"/></a:xfrm></a:grpSpPr>${inner}</lc:lockedCanvas></a:graphicData></a:graphic>`;
   const PKG = "http://schemas.openxmlformats.org/package/2006";
-  return base64(await zip([
+  return wrap76(base64(await zip([
     ["[Content_Types].xml", enc(xml(`<Types xmlns="${PKG}/content-types"><Default Extension="glb" ContentType="model/gltf.binary"/><Default Extension="png" ContentType="image/png"/>`
       + `<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>`
       + `<Override PartName="/clipboard/drawings/drawing1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/></Types>`))],
@@ -239,7 +241,7 @@ async function gfxdata(o: Box, inner: string, rels: string, media: [string, Uint
     ["clipboard/drawings/drawing1.xml", enc(xml(drawing))],
     ["clipboard/drawings/_rels/drawing1.xml.rels", enc(xml(`<Relationships xmlns="${PKG}/relationships">${rels}</Relationships>`))],
     ...media,
-  ]));
+  ])));
 }
 
 function vshape(o: Box, z: number, gfx: string, png: Uint8Array, wrap = "") {
@@ -256,9 +258,10 @@ const SHAPETYPE = '<v:shapetype id="_x0000_t75" coordsize="21600,21600" o:spt="7
   + '<v:f eqn="prod @7 21600 pixelHeight"/><v:f eqn="sum @10 21600 0"/></v:formulas><v:path o:extrusionok="f" gradientshapeok="t" o:connecttype="rect"/><o:lock v:ext="edit" aspectratio="t"/></v:shapetype>';
 
 /** 図全体を、Word に貼ると構造が 3D モデルに戻る HTML にする。Word が自分で書く HTML（VML の図形＋o:gfxdata）と同じ形。
- *  Word 以外に貼ったときは、gfxdata を読めないので図全体の画像（png）になる。 */
-export async function diagramHtml(svg: SVGSVGElement, res: DiagramResult, views: (MolViews | undefined)[], showH: boolean, widthCm: number, whole: Uint8Array): Promise<string> {
-  const { w, h, emu, back, parts } = await split(svg, res, views, showH, widthCm, 24);
+ *  Word 以外に貼ったときは、gfxdata を読めないので図全体の画像（whole、png）になる。max は図の大きさの上限（cm）。
+ *  img の v:shapes は、画像が 3D の図とは別にもう 1 枚入らないようにするためのもの。 */
+export async function diagramHtml(svg: SVGSVGElement, res: DiagramResult, views: (MolViews | undefined)[], showH: boolean, max: { w: number; h: number }, whole: Uint8Array): Promise<string> {
+  const { w, h, emu, back, parts } = await split(svg, res, views, showH, max.w, max.h);
   const E = (v: number) => Math.round(v * emu);
   const bg: Box = { x: 0, y: 0, w: E(w), h: E(h), id: 1, name: "エネルギー図" };
   const at = (o: Box) => `<a:xfrm><a:off x="${o.x}" y="${o.y}"/><a:ext cx="${o.w}" cy="${o.h}"/></a:xfrm>`;
@@ -278,7 +281,7 @@ export async function diagramHtml(svg: SVGSVGElement, res: DiagramResult, views:
   }
   const px = Math.round(bg.w / 9525);
   return '<html xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w="urn:schemas-microsoft-com:office:word" xmlns="http://www.w3.org/TR/REC-html40">'
-    + `<body><p class=MsoNormal><!--[if gte vml 1]>${SHAPETYPE}${shapes.join("")}<![endif]--><![if !vml]><img width=${px} height=${Math.round(bg.h / 9525)} src="data:image/png;base64,${base64(whole)}"><![endif]></p></body></html>`;
+    + `<body><p class=MsoNormal><!--[if gte vml 1]>${SHAPETYPE}${shapes.join("")}<![endif]--><![if !vml]><img v:shapes="kn1" width=${px} height=${Math.round(bg.h / 9525)} src="data:image/png;base64,${base64(whole)}"><![endif]></p></body></html>`;
 }
 
 /** 手を加えずに HTML をクリップボードへ入れる（navigator.clipboard は Word 用の部分を消してしまう）。ボタンを押した直後でないと false */
