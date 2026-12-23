@@ -215,7 +215,7 @@ export default function DiagramFrame({ res, svgRef, fname, views, showH, structs
           title="拡大しても荒れない図（SVG）を保存します。Word の「挿入 → 画像」で入れられます">SVG</button>
         <button type="button" onClick={() => svgRef.current && downloadPng(svgRef.current, fname)} title="画像（PNG）を保存します">PNG</button>
         {hasMol && (
-          <button type="button" onClick={copy3d} disabled={!!busy} title="構造をマウスで回せる 3D モデルのまま、エネルギー図をコピーします。貼りたい Word の文書で Ctrl+V を押すだけです">
+          <button type="button" onClick={copy3d} disabled={!!busy} title="構造をマウスで回せる 3D モデルのまま、エネルギー図をコピーします。貼りたい Word の文書で Ctrl+V を押すだけです。1 つのグループとして入るので、まとめて動かしたり大きさを変えたりできます">
             {busy === "copy" ? "コピー中…" : "回せる図をコピー"}
           </button>
         )}
