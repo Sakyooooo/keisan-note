@@ -227,7 +227,7 @@ const wrap76 = (s: string) => s.replace(/.{1,76}/g, "$&&#13;&#10;");
 
 type Box = { x: number; y: number; w: number; h: number; id: number; name: string };
 
-/** Word が HTML の図形に付ける o:gfxdata（図形 1 つぶんの OOXML を zip にしたもの）。inner は lockedCanvas の中身 */
+/** Word が HTML の図形に付ける o:gfxdata（図形 1 つ、またはグループ 1 つぶんの OOXML を zip にしたもの）。inner は lockedCanvas の中身 */
 async function gfxdata(o: Box, inner: string, rels: string, media: [string, Uint8Array][]) {
   const x = `<a:off x="${o.x}" y="${o.y}"/><a:ext cx="${o.w}" cy="${o.h}"/>`;
   const drawing = `<a:graphic xmlns:a="${DML}"><a:graphicData uri="${CANVAS}"><lc:lockedCanvas xmlns:lc="${CANVAS}"><a:nvGrpSpPr><a:cNvPr id="0" name=""/><a:cNvGrpSpPr/></a:nvGrpSpPr>`
@@ -257,7 +257,7 @@ const SHAPETYPE = '<v:shapetype id="_x0000_t75" coordsize="21600,21600" o:spt="7
   + '<v:f eqn="prod @3 21600 pixelHeight"/><v:f eqn="sum @0 0 1"/><v:f eqn="prod @6 1 2"/><v:f eqn="prod @7 21600 pixelWidth"/><v:f eqn="sum @8 21600 0"/>'
   + '<v:f eqn="prod @7 21600 pixelHeight"/><v:f eqn="sum @10 21600 0"/></v:formulas><v:path o:extrusionok="f" gradientshapeok="t" o:connecttype="rect"/><o:lock v:ext="edit" aspectratio="t"/></v:shapetype>';
 
-/** 図全体を、Word に貼ると構造が 3D モデルに戻る HTML にする。Word が自分で書く HTML（VML の図形＋o:gfxdata）と同じ形。
+/** 図全体を、Word に貼ると、構造が 3D モデルのまま 1 つのグループになる HTML にする。Word が自分で書く HTML（VML の図形＋o:gfxdata）と同じ形。
  *  Word 以外に貼ったときは、gfxdata を読めないので図全体の画像（whole、png）になる。max は図の大きさの上限（cm）。
  *  img の v:shapes は、画像が 3D の図とは別にもう 1 枚入らないようにするためのもの。 */
 export async function diagramHtml(svg: SVGSVGElement, res: DiagramResult, views: (MolViews | undefined)[], showH: boolean, max: { w: number; h: number }, whole: Uint8Array): Promise<string> {
@@ -266,22 +266,26 @@ export async function diagramHtml(svg: SVGSVGElement, res: DiagramResult, views:
   const bg: Box = { x: 0, y: 0, w: E(w), h: E(h), id: 1, name: "エネルギー図" };
   const at = (o: Box) => `<a:xfrm><a:off x="${o.x}" y="${o.y}"/><a:ext cx="${o.w}" cy="${o.h}"/></a:xfrm>`;
   const img = (id: string, n: string) => `<Relationship Id="${id}" Type="${REL}/image" Target="../media/${n}"/>`;
-  const shapes = [vshape(bg, 1, await gfxdata(bg,
-    `<a:pic><a:nvPicPr><a:cNvPr id="1" name="${bg.name}"/><a:cNvPicPr/></a:nvPicPr><a:blipFill><a:blip xmlns:r="${REL}" r:embed="rId1"/><a:stretch><a:fillRect/></a:stretch></a:blipFill>`
-    + `<a:spPr>${at(bg)}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></a:spPr></a:pic>`,
-    img("rId1", "image1.png"), [["clipboard/media/image1.png", back]]), back, '<w:wrap type="topAndBottom"/>')];
-  for (const [n, p] of parts.entries()) {
-    const o: Box = { x: E(p.x), y: E(p.y), w: E(p.w), h: E(p.h), id: n + 2, name: `3D ${p.name}` };
-    const g = model(p, "rId1", "rId2", o.w, o.h).replace("<am3d:model3d ", `<am3d:model3d xmlns:am3d="http://schemas.microsoft.com/office/drawing/2017/model3d" xmlns:r="${REL}" `);
-    shapes.push(vshape(o, 100 + n, await gfxdata(o,
-      `<a:graphicFrame><a:nvGraphicFramePr><a:cNvPr id="${o.id}" name="${esc(o.name)}"/><a:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect="1"/></a:cNvGraphicFramePr></a:nvGraphicFramePr>`
-      + `<a:graphic>${g}</a:graphic>${at(o)}</a:graphicFrame>`,
-      `<Relationship Id="rId1" Type="http://schemas.microsoft.com/office/2017/06/relationships/model3d" Target="../media/model3d1.glb"/>` + img("rId2", "image1.png"),
-      [["clipboard/media/image1.png", p.png], ["clipboard/media/model3d1.glb", p.glb]]), p.png));
-  }
+  // 画像と全部の構造を 1 つのグループに入れる。ばらばらだと、図全体を動かしたり大きさを変えたりしにくい
+  const media: [string, Uint8Array][] = [["clipboard/media/image1.png", back]];
+  let rels = img("rId1", "image1.png");
+  let items = `<a:pic><a:nvPicPr><a:cNvPr id="2" name="線と文字"/><a:cNvPicPr/></a:nvPicPr><a:blipFill><a:blip xmlns:r="${REL}" r:embed="rId1"/><a:stretch><a:fillRect/></a:stretch></a:blipFill>`
+    + `<a:spPr>${at(bg)}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></a:spPr></a:pic>`;
+  parts.forEach((p, n) => {
+    const o: Box = { x: E(p.x), y: E(p.y), w: E(p.w), h: E(p.h), id: n + 3, name: `3D ${p.name}` };
+    const glb = `rId${2 * n + 2}`, png = `rId${2 * n + 3}`;
+    const g = model(p, glb, png, o.w, o.h).replace("<am3d:model3d ", `<am3d:model3d xmlns:am3d="http://schemas.microsoft.com/office/drawing/2017/model3d" xmlns:r="${REL}" `);
+    items += `<a:graphicFrame><a:nvGraphicFramePr><a:cNvPr id="${o.id}" name="${esc(o.name)}"/><a:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect="1"/></a:cNvGraphicFramePr></a:nvGraphicFramePr>`
+      + `<a:graphic>${g}</a:graphic>${at(o)}</a:graphicFrame>`;
+    rels += `<Relationship Id="${glb}" Type="http://schemas.microsoft.com/office/2017/06/relationships/model3d" Target="../media/model3d${n + 1}.glb"/>` + img(png, `image${n + 2}.png`);
+    media.push([`clipboard/media/image${n + 2}.png`, p.png], [`clipboard/media/model3d${n + 1}.glb`, p.glb]);
+  });
+  const ext = `<a:off x="0" y="0"/><a:ext cx="${bg.w}" cy="${bg.h}"/><a:chOff x="0" y="0"/><a:chExt cx="${bg.w}" cy="${bg.h}"/>`;
+  const group = `<a:grpSp><a:nvGrpSpPr><a:cNvPr id="1" name="${bg.name}"/><a:cNvGrpSpPr/></a:nvGrpSpPr><a:grpSpPr><a:xfrm>${ext}</a:xfrm></a:grpSpPr>${items}</a:grpSp>`;
+  const shape = vshape(bg, 1, await gfxdata(bg, group, rels, media), whole, '<w:wrap type="topAndBottom"/>');
   const px = Math.round(bg.w / 9525);
   return '<html xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w="urn:schemas-microsoft-com:office:word" xmlns="http://www.w3.org/TR/REC-html40">'
-    + `<body><p class=MsoNormal><!--[if gte vml 1]>${SHAPETYPE}${shapes.join("")}<![endif]--><![if !vml]><img v:shapes="kn1" width=${px} height=${Math.round(bg.h / 9525)} src="data:image/png;base64,${base64(whole)}"><![endif]></p></body></html>`;
+    + `<body><p class=MsoNormal><!--[if gte vml 1]>${SHAPETYPE}${shape}<![endif]--><![if !vml]><img v:shapes="kn1" width=${px} height=${Math.round(bg.h / 9525)} src="data:image/png;base64,${base64(whole)}"><![endif]></p></body></html>`;
 }
 
 /** 手を加えずに HTML をクリップボードへ入れる（navigator.clipboard は Word 用の部分を消してしまう）。ボタンを押した直後でないと false */
