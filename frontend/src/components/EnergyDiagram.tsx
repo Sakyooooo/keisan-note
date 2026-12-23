@@ -30,6 +30,12 @@ export function diagramHeight(res: DiagramResult, structs = true) {
   return structs && res.states.some((s) => s.structures && s.structures.length) ? H1 : H0;
 }
 export const DIAGRAM_W = W;
+const SLOT_MIN = 120; // 1 段あたりの最小の幅。段の名前と構造が隣と重ならないようにする
+/** 図の標準の横幅。10 段までは決まった幅、それより多いと段の数に合わせて広げる */
+export function diagramWidth(res: DiagramResult) {
+  const n = res.states.length;
+  return n <= 10 ? W : M.l + M.r + SLOT_MIN * n;
+}
 export type ViewBox = { x: number; y: number; w: number; h: number };
 
 type Props = {

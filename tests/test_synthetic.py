@@ -441,3 +441,89 @@ def test_map_atoms_isomer_block_move():
     assert perm is not None
     assert [other[j]["el"] for j in perm] == [a["el"] for a in ref]
     assert perm[10:17] == list(range(14, 21))  # C3H4 は最後のかたまり
+
+
+def _two_site_system(conn, skip=()):
+    """W が 2 つあり、同じ反応が 1 か所ずつ順に起こる合成の系。
+    A（P 4 本）→ P が外れる → アルキンが付く → TS → N–C 結合 → W(PH3) が外れる → もう片方でも同じ反応"""
+    far = lambda atoms, d: [(e, x + d, y, z) for e, x, y, z in atoms]
+    site = lambda *f: far(_mol(*f), 30.0)                       # まだ反応していない側
+    org = lambda d: far(_mol("NMeC2H2", metal=False), d)        # 反応し終わって W が外れた側
+    full = site("NMe", "PH3", "PH3")
+    main = [
+        ("A", _mol("NMe", "PH3", "PH3") + full, -200.0, False),
+        ("core", _mol("NMe", "PH3") + full, -159.98, False),
+        ("precomplex", _mol("NMe", "C2H2", "PH3") + full, -179.97, False),
+        ("TS", _mol("NMe", "PH3", "C2H2") + full, -179.93, True),
+        ("prod", _mol("NMeC2H2", "PH3") + full, -180.00, False),
+        ("half", org(0) + full, -120.0, False),
+        ("half_core", org(0) + site("NMe", "PH3"), -79.98, False),
+        ("half_precomplex", org(0) + site("NMe", "C2H2", "PH3"), -99.97, False),
+        ("half_TS", org(0) + site("NMe", "PH3", "C2H2"), -99.93, True),
+        ("half_prod", org(0) + site("NMeC2H2", "PH3"), -100.00, False),
+        ("WP", _mol("PH3"), -59.97, False),
+        ("WPace", _mol("PH3", "C2H2"), -80.05, False),
+    ]
+    for name, atoms, g, ts in main:
+        if name not in skip:
+            _insert(conn, name, atoms, g, ts=ts, folder="Sys" if name == "half" else "Sys/Main")  # 1 つ上のフォルダにある計算も使う
+    _insert(conn, "bis", org(0) + org(30.0), -40.0, folder="Sys")
+    _insert(conn, "ace", _mol("C2H2", metal=False), -20.0, folder="Small")
+    _insert(conn, "PH3", _mol("PH3", metal=False), -40.0, folder="Small")
+    conn.commit()
+
+
+def test_auto_chain_two_sites(tmp_path):
+    """片側ずつ 2 回続けて起こる反応が、足りない化学種を補って 1 つの図になること。"""
+    from collections import Counter
+    from backend.model import db
+    from backend.model.autodiagram import find_systems
+    from backend.model.compare import _formula_counts, compute
+    conn = db.connect(tmp_path, tmp_path / "idx.sqlite")
+    _two_site_system(conn)
+    ss = find_systems(conn)
+    chain = [s for s in ss if s.get("chain")]
+    assert len(chain) == 1 and chain[0]["chain"] == 2 and ss[0] is chain[0]
+    sy = chain[0]
+    assert [st["label"] for st in sy["spec"]["states"]] == [
+        "A + ace", "core + PH3", "precomplex", "TS", "prod", "half + WP", "half + WPace",
+        "half_core + PH3", "half_precomplex", "half_TS", "half_prod", "bis + WP", "bis + WPace"]
+    assert sy["complete"] and sy["n_ready"] == sy["n_states"] == 13
+    assert {len(sy[k]) for k in ("state_ids", "state_ok", "alts")} == {13}
+    assert len(set(sy["state_ids"])) == 13
+    # 反応で 2 分子、外れた W(PH3) が受け取る分で 2 分子、合わせて 4 分子のアルキンを使う
+    calcs = [st["calcs"] for st in sy["spec"]["states"]]
+    assert Counter(calcs[0]) == {"Sys/Main/A": 1, "Small/ace": 4}
+    assert all(len(a) == len(c) for a, c in zip(sy["alts"], calcs))
+    res = compute(conn, sy["spec"])
+    comp = [sum((_formula_counts(it["formula"]) for it in s["items"]), Counter()) for s in res["states"]]
+    assert all(c == comp[0] for c in comp)
+    # 待っているだけの基質は構造を載せない
+    assert sy["spec"]["states"][3]["hide"] == ["Small/PH3", "Small/ace"]
+    # 1 回分ずつの図も 1 枚ずつ残り、余分な化学種を足しただけの図は出ない
+    rest = [s for s in ss if not s.get("chain")]
+    assert sorted(s["spec"]["states"][0]["label"] for s in rest) == ["A + ace", "half + ace"], [s["title"] for s in rest]
+
+
+def test_auto_chain_needs_link(tmp_path):
+    """つなぐ錯体（1 回目のあとに残る錯体）の計算がなければ、無理につながないこと。"""
+    from backend.model import db
+    from backend.model.autodiagram import find_systems
+    conn = db.connect(tmp_path, tmp_path / "idx.sqlite")
+    _two_site_system(conn, skip=("half", "half_core"))
+    assert not [s for s in find_systems(conn) if s.get("chain")]
+
+
+def test_small_imag_of_optimization(tmp_path):
+    """安定構造への最適化に残った 100 cm⁻¹ 未満の虚振動は数えず、TS の計算では 50 cm⁻¹ から数えること。"""
+    from backend.model import db
+    from backend.model.compare import _calc_rows
+    conn = db.connect(tmp_path, tmp_path / "idx.sqlite")
+    _insert(conn, "min", _mol("NMe", "PH3"), -1.0)
+    _insert(conn, "ts", _mol("NMe", "PH3"), -1.0, ts=True)
+    for name in ("min", "ts"):
+        cid = conn.execute("SELECT id FROM calculations WHERE name=?", (name,)).fetchone()[0]
+        conn.execute("UPDATE calculations SET n_imag=2 WHERE id=?", (cid,))
+        conn.executemany("INSERT INTO frequencies(calc_id, idx, freq) VALUES (?,?,?)", [(cid, 0, -60.0), (cid, 1, -20.0)])
+    rows = _calc_rows(conn, ["Model/min", "Model/ts"])
+    assert rows["Model/min"]["n_imag"] == 0 and rows["Model/ts"]["n_imag"] == 1

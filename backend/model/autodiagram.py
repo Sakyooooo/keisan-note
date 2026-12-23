@@ -5,7 +5,9 @@
 2. 組成式と電荷が同じものを1つの「化学種の枠」にまとめる（前駆錯体・TS・生成物は同じ枠）。
 3. 枠を最大 3 つ足した組み合わせのうち、原子と電荷の合計が同じになるものを1つの反応系とみなす。
    例：出発錯体＋基質 ＝ 配位子が外れた錯体＋配位子＋基質 ＝（前駆錯体／TS／生成物）＋配位子
-4. 各状態について、使える計算（正常終了・freq あり）があれば図にし、なければ何が足りないかを書く。
+4. ある反応の生成物から外れた錯体が、別の反応の出発錯体になっているときは、つないで 1 つの図にする
+   （2 か所が順に反応する場合など。_chains）。
+5. 各状態について、使える計算（正常終了・freq あり）があれば図にし、なければ何が足りないかを書く。
 """
 from __future__ import annotations
 
@@ -618,7 +620,9 @@ def _find_systems(conn, raw, fb=None) -> list[dict]:
                     break
             if not contained:
                 keep.append((tot, states))
-        for tot, states in keep:
+        chains, covered = _chains(sl, all_rows, key, prefer, proxy)
+        systems += chains
+        for tot, states in _drop_covered(keep, covered):
             sysd = _describe(conn, tot, states, rs, all_rows, key, prefer, proxy)
             if sysd:
                 slots_here = {id(x): x for st in states for x in st}.values()
@@ -638,6 +642,351 @@ def _find_systems(conn, raw, fb=None) -> list[dict]:
     return systems
 
 
+class _Path:
+    """付加体の枠を、前駆錯体・TS・生成物に分けて反応の順に並べたもの"""
+
+    def __init__(self, big, prefer, proxy):
+        self.big = big
+        self.ts = _dedupe(big.ts(), prefer)
+        self.stable = _dedupe(big.stable(), prefer)
+        self.before = [r for r in self.stable
+                       if BEFORE_WORDS.search(r["name"]) and not AFTER_WORDS.search(r["name"])]
+        self.after = [r for r in self.stable if r not in self.before]
+        self.note = None
+        if len(self.stable) >= 2 and not (self.before and self.after):
+            self.note = "前駆錯体と生成物の区別は名前から推定できませんでした。図の行を上下で並べ替えてください。"
+        # 名前の順（前駆錯体→TS→生成物）を出発点に、構造の近さで並べ直す。
+        # 例：前駆錯体→[2+2] の TS→4員環→挿入の TS→6員環。名前だけでは 4員環と6員環の前後が決まらない。
+        self.kinds = {id(r): "pre" for r in self.before}
+        self.kinds.update({id(r): "ts" for r in self.ts})
+        self.kinds.update({id(r): "post" for r in self.after})
+        named = self.before + self.ts + self.after
+        self.ordered = named
+        if len(named) >= 3:
+            start = self.before[0] if self.before else named[0]
+            others = [r for r in named if r is not start]
+            chained, all_ok = _path_order(start, others, self.kinds, proxy) or _chain_order(start, others)
+            if all_ok:
+                self.ordered = chained
+                if self.before or self.ts:
+                    self.note = None
+
+
+def _adduct_path(big, prefer=frozenset(), proxy=None) -> _Path:
+    """同じ枠は複数の反応系に出てくるので、並べた結果を枠に覚えておく（枠は探すたびに作り直される）"""
+    if not hasattr(big, "_path"):
+        big._path = _Path(big, prefer, proxy)
+    return big._path
+
+
+def _name_of(r) -> str:
+    return r["display_name"] or r["name"]
+
+
+def _pick(slot, prefer):
+    """枠の中で使う計算と、使えないときの理由。
+    「この計算を使う」と指定した計算があればそれ。なければ、同じ組成の計算が複数（スピン多重度違い・
+    配座違いなど）あるとき G がいちばん低いもの"""
+    u = slot.stable() or slot.usable()
+    pinned = [r for r in u if r["key"] in prefer]
+    if pinned:
+        return max(pinned, key=lambda r: r["sort_time"] or 0), None
+    if u:
+        return min(u, key=lambda r: r["g"]), None
+    b = slot.best()
+    return b, _problem(b) if b is not None else "計算がない"
+
+
+def _cand(r) -> dict:
+    return {"key": r["key"], "name": _name_of(r), "g": r["g"], "n_imag": r["n_imag"], "mult": r.get("multiplicity")}
+
+
+def _plain_alts(slot) -> list[dict]:
+    u = slot.stable() or slot.usable()
+    return [_cand(r) for r in sorted(u, key=lambda r: r["g"])] if len(u) > 1 else []
+
+
+def _adduct_alts(path, r) -> list[dict]:
+    """付加体の段の候補：同じ枠で同じ種類（TS か安定構造か）の計算のうち、ほかの段に使っていないもの"""
+    used = {id(x) for x in path.ordered}
+    same = [x for x in path.big.usable() if (x["n_imag"] == 1) == (path.kinds.get(id(r)) == "ts")
+            and (x is r or id(x) not in used)]
+    return [_cand(x) for x in sorted(same, key=lambda x: x["g"])] if len(same) > 1 else []
+
+
+# ---------------------------------------------------------------- 続けて起こる反応を 1 つの図につなぐ
+
+class _Cycle:
+    """1 回分の反応：出発（parent ＝ core ＋ leaving、＋ substrate）→ 付加体（path）。
+    parent は配位子が付いたままの錯体、core は配位子が外れて基質が付ける錯体。どちらか一方しかないこともある。"""
+
+    def __init__(self, path, substrate, core=None, parent=None, leaving=None):
+        self.path, self.substrate = path, substrate
+        self.core, self.parent, self.leaving = core, parent, leaving
+
+    @property
+    def big(self):
+        return self.path.big
+
+    @property
+    def heads(self):
+        """この反応に入れる錯体（配位子が付いたままの方が先）"""
+        return [x for x in (self.parent, self.core) if x is not None]
+
+
+def _slot_vec(*plus, minus=()) -> tuple | None:
+    """組成と電荷の足し引き。負になる元素があれば None"""
+    c: Counter = Counter()
+    q = 0
+    for s in plus:
+        c.update(s.counts)
+        q += s.charge
+    for s in minus:
+        c.subtract(s.counts)
+        q -= s.charge
+    if any(n < 0 for n in c.values()):
+        return None
+    return (tuple(sorted((k, n) for k, n in c.items() if n)), q)
+
+
+def _state_g(slots, prefer) -> float | None:
+    """状態の G（kcal/mol、1 M 補正こみ）。使える計算がない化学種があれば None"""
+    from .compare import HARTREE, std_state_corr
+    tot = 0.0
+    for s in slots:
+        r, prob = _pick(s, prefer)
+        if prob:
+            return None
+        tot += r["g"] * HARTREE + std_state_corr()
+    return tot
+
+
+def _pair_sim(slots, r) -> float:
+    a, b = _state_sig(slots), _calc_sig(r)
+    return _sig_sim(a, b) if a is not None and b is not None else 0.0
+
+
+def _near_end(slots, path) -> bool:
+    """つながり方が、付加体の最初より最後の構造に近いか（＝反応したあとに分かれた状態）"""
+    return _pair_sim(slots, path.ordered[-1]) > _pair_sim(slots, path.ordered[0])
+
+
+def _chains(sl, all_rows, cls, prefer, proxy) -> tuple[list[dict], list]:
+    """反応 1 の生成物から外れた錯体が反応 2 の出発錯体になっているものをつないで、1 つの図にする。
+    組み合わせの総当たり（1 状態 MAX_SPECIES 種まで）では、途中で使う基質・外れた配位子・副生する錯体まで含めた
+    状態（5 種以上になる）は見つからないので、反応ごとに求めてから足りない化学種を補う。
+    返り値：（反応系のリスト、図につないだ反応のリスト）"""
+    by_vec: dict[tuple, list] = {}
+    for s in sl:
+        by_vec.setdefault(_slot_vec(s), []).append(s)
+    good = lambda s: bool(s.stable()) and not s.ts()  # 出発錯体・配位子・基質になれる枠
+    small = [s for s in sl if not s.metal and good(s)]
+
+    def related(x, big):
+        return not x.metal or any(_dir_related(_dir_of(a), _dir_of(b)) for a in x.calcs for b in big.calcs)
+
+    def lowest(cands):
+        """[(状態の化学種, 値)] のうち G がいちばん低いもの"""
+        cands = [(g, i, v) for i, (st, v) in enumerate(cands) if (g := _state_g(st, prefer)) is not None]
+        return min(cands)[2] if cands else None
+
+    def cycle_of(big):
+        path = _adduct_path(big, prefer, proxy)
+        if not path.ts or not path.stable or len(path.ordered) < 3:
+            return None  # スクリーニング（TS だけ）などはつながない
+        ok = lambda x: x is not big and x.metal and good(x) and related(x, big)
+        cores = [([c, s], (c, s)) for s in small for c in by_vec.get(_slot_vec(big, minus=[s]), [])
+                 if ok(c) and not _near_end([c, s], path)]
+        hit = lowest(cores)
+        if hit:
+            core, sub = hit
+            par = lowest([([p, sub], (p, l)) for l in small if l is not sub
+                          for p in by_vec.get(_slot_vec(core, l), []) if ok(p)])
+            return _Cycle(path, sub, core, *(par or (None, None)))
+        # 配位子が外れた錯体の計算がないときは、出発錯体 + 基質 → 付加体 + 配位子
+        hit = lowest([([p, s], (p, s, l)) for s in small for l in small if l is not s
+                      for p in by_vec.get(_slot_vec(big, l, minus=[s]), [])
+                      if ok(p) and _pair_sim([p, s], path.ordered[0]) >= _pair_sim([p, s], path.ordered[-1])])
+        return _Cycle(path, hit[1], None, hit[0], hit[2]) if hit else None
+
+    cycles = [c for s in sl if s.metal and s.ts() and s.stable() and (c := cycle_of(s))]
+    if len(cycles) < 2:
+        return [], []
+
+    def releases(cy):
+        """付加体が反応したあと 2 つに分かれる組（どちらが次の反応に入るかで並べ替えて使う）"""
+        out = []
+        for x in sl:
+            for y in by_vec.get(_slot_vec(cy.big, minus=[x]) if x is not cy.big else None, []):
+                if y.ts() or x.ts() or not (x.usable() and y.usable()):
+                    continue
+                if related(x, cy.big) and related(y, cy.big) and _near_end([x, y], cy.path):
+                    out.append((x, y))
+        return out
+
+    rel = {id(cy): releases(cy) for cy in cycles}
+
+    def next_of(cy):
+        """次の反応と、そのときの分かれ方。配位子が付いたままの錯体から始まる方を優先する"""
+        opts = [(k, -x.size, i, j) for i, (x, _) in enumerate(rel[id(cy)]) for j, c2 in enumerate(cycles)
+                if c2 is not cy for k, h in enumerate(c2.heads) if h is x]
+        if not opts:
+            return None
+        _, _, i, j = min(opts)
+        return cycles[j], rel[id(cy)][i]
+
+    nxt = {id(cy): next_of(cy) for cy in cycles}
+    targets = {id(n[0]) for n in nxt.values() if n}
+    systems, covered = [], []
+    for cy in cycles:
+        if id(cy) in targets or not nxt[id(cy)]:
+            continue
+        seq, links = [cy], []
+        while (n := nxt[id(seq[-1])]) and n[0] not in seq:
+            seq.append(n[0])
+            links.append(n[1])
+        # 最後の反応の終わり：2 つに分かれた状態のうち G がいちばん低いもの
+        links.append(lowest([(list(p), p) for p in rel[id(seq[-1])]]))
+        systems.append(_describe_chain(seq, links, sl, by_vec, related, all_rows, cls, prefer))
+        covered += [c for c in seq if c not in covered]
+    return systems, covered
+
+
+def _drop_covered(cands, covered) -> list:
+    """1 つの図につないだ反応は、反応ごとの図を 1 枚ずつ（出発錯体から始まる、余分な化学種のいちばん少ないもの）
+    だけ残す。基質や配位子を余分に足しただけの組み合わせは、つないだ図の一部なので出さない。"""
+    if not covered:
+        return cands
+    out = list(cands)
+    for cy in covered:
+        mine = [c for c in out if any(cy.big in st for st in c[1])]
+        own = [c for c in mine if any(cy.heads[0] in st for st in c[1])
+               and not any(o.big in st for o in covered if o is not cy for st in c[1])]
+        best = min(own, key=lambda c: (sum(n for _, n in c[0][0]), -len(c[1])), default=None)
+        out = [c for c in out if c not in mine or c is best]
+    return out
+
+
+def _describe_chain(seq, links, sl, by_vec, related, all_rows, cls, prefer) -> dict:
+    """つないだ反応を図にする。各段を「その時点である化学種の数」で書き、足りない基質などは最後に全部の段へ足す。"""
+    steps: list[tuple] = []   # (いまの数, 図の主役の枠, 主役の計算（付加体だけ）, 反応, 一緒に見せる枠)
+    pool: Counter = Counter()  # 枠の id → 個数（基質は使った分だけ負になる）
+    slot_of = {id(s): s for s in sl}
+
+    def move(minus=(), plus=()):
+        for s in minus:
+            pool[id(s)] -= 1
+        for s in plus:
+            pool[id(s)] += 1
+
+    def mark(main, r=None, cy=None, show=()):
+        steps.append((Counter(pool), main, r, cy, list(show)))
+
+    extra = []   # 外れた配位子と、使った基質（副生した錯体に付けるもの）
+    pool[id(seq[0].heads[0])] = 1
+    mark(seq[0].heads[0], show=[seq[0].substrate])
+    for cy, link in zip(seq, links):
+        cur = steps[-1][1]
+        if cy.core is not None and cur is cy.parent:
+            move([cy.parent], [cy.core, cy.leaving])
+            mark(cy.core, show=[cy.leaving])
+            cur = cy.core
+        move([cur, cy.substrate], [cy.big] + ([cy.leaving] if cur is cy.parent else []))
+        extra += [x for x in (cy.substrate, cy.leaving) if x is not None and x not in extra]
+        for r in cy.path.ordered:
+            mark(cy.big, r, cy)
+        if not link:
+            continue
+        x, y = link
+        if y.metal != x.metal and y.metal and not any(x in c.heads for c in seq):
+            pass  # 最後の反応で有機物が外れたときは、有機物を主役に
+        elif x.size < y.size and not any(x in c.heads for c in seq):
+            x, y = y, x
+        move([cy.big], [x, y])
+        mark(x, show=[y])
+        # 外れた錯体の断片が、残っている基質や配位子を受け取ってもっと安定になるなら、その段を足す
+        if y.metal:
+            g0, opts = _state_g([y], prefer), []
+            for e in extra:
+                ge = _state_g([e], prefer)
+                for z in by_vec.get(_slot_vec(y, e), []):
+                    gz = None if z.ts() or not related(z, cy.big) else _state_g([z], prefer)
+                    if None not in (g0, ge, gz) and gz < g0 + ge:
+                        opts.append((gz - g0 - ge, len(opts), e, z))
+            if opts:
+                _, _, e, z = min(opts)
+                move([y, e], [z])
+                mark(x, show=[z])
+
+    # 途中で使う基質・配位子を最初からあるものとして全部の段に足す。全部の段で余るものは引く
+    lowest = {i: min(p[i] for p, *_ in steps) for i in {i for p, *_ in steps for i in p}}
+    spec_states, state_ids, state_ok, alts, missing = [], [], [], [], []
+
+    def miss(msg):
+        if msg not in missing:
+            missing.append(msg)
+
+    for p, main, r, cy, show in steps:
+        count = {i: p[i] - lowest[i] for i in lowest}
+        order = [main] + [s for s in show if s is not main]
+        order += sorted((slot_of[i] for i in count if slot_of[i] not in order), key=lambda s: -s.size)
+        keys, fs, alt, ok, names = [], [], [], True, []
+        for s in order:
+            if not count[id(s)]:
+                continue
+            if s is main and r is not None:
+                c, prob, al = r, None, _adduct_alts(cy.path, r)
+            else:
+                (c, prob), al = _pick(s, prefer), _plain_alts(s)
+            if prob:
+                ok = False
+                miss(f"{_name_of(c)}（{s.formula}）：{prob}")
+            if s is main or s in show:
+                names.append((_name_of(c), c["key"]))
+            keys += [c["key"]] * count[id(s)]
+            fs += [s.formula] * count[id(s)]
+            alt += [al] + [[]] * (count[id(s)] - 1)  # 同じ化学種の 2 つ目からは候補を繰り返さない
+        st = {"label": " + ".join(n for n, _ in names), "calcs": keys}
+        # 構造は、その段で名前を出した化学種だけ載せる（待っているだけの基質・配位子と、2 つ以上ある化学種は載せない）
+        hide = sorted({k for k in keys} - {k for _, k in names if k == keys[0] or keys.count(k) == 1})
+        if hide:
+            st["hide"] = hide
+        spec_states.append(st)
+        state_ids.append(keys[0] + "|" + ",".join(sorted(fs[1:])))
+        state_ok.append(ok)
+        alts.append(alt)
+    for cy in seq:
+        o, k = cy.path.ordered, cy.path.kinds
+        for a, b in zip(o, o[1:]):
+            if k[id(a)] != "ts" and k[id(b)] != "ts" and not (a in cy.path.before and b in cy.path.before):
+                miss(f"TS（{_name_of(a)} → {_name_of(b)}、虚振動 1 本）の計算がまだない")
+
+    first = steps[0]
+    start = [slot_of[i] for i in lowest for _ in range(first[0][i] - lowest[i])]
+    waiting = Counter(_name_of(_pick(s, prefer)[0]) for s in start if s is not first[1])
+    r0 = next(r for r in seq[0].path.ordered if seq[0].path.kinds[id(r)] == "ts")
+    head = _name_of(_pick(first[1], prefer)[0])
+    total = _total(start)
+    note = ("続けて起こる反応を 1 つの図につないだ。出発は " + head
+            + "".join(f" + {n}{f' × {c}' if c > 1 else ''}" for n, c in waiting.items())
+            + "。段の名前と構造は、その段で変わる化学種だけを出している（値には全部の化学種を入れている）")
+    folders = Counter(_dir_of(r) for r in seq[0].big.calcs)
+    sys_key = "|".join([*map(str, cls), _formula_str(Counter(dict(total[0]))), str(total[1]),
+                        "→".join(f"{c.big.formula}/{c.big.charge}" for c in seq),
+                        "+".join(sorted(s.formula for s in start)), folders.most_common(1)[0][0]])
+    return {
+        "key": sys_key, "state_ids": state_ids, "state_ok": state_ok, "alts": alts, "screen": None,
+        "chain": len(seq),
+        "title": f"{r0['gname'] or seq[0].big.formula}：{head} から {len(seq)} 回続けて起こる反応",
+        "conditions": _pretty_cls(r0),
+        "total": _formula_str(Counter(dict(total[0]))) + (f"（電荷 {total[1]}）" if total[1] else ""),
+        "spec": {"states": spec_states, "qty": "G", "std1M": True,
+                 "notes": [note] + [c.path.note for c in seq if c.path.note]},
+        "missing": missing, "n_states": len(spec_states), "n_ready": sum(state_ok), "complete": not missing,
+        "_metal": {(cls, i) for i in lowest if slot_of[i].metal}, "_has_ts": True,
+    }
+
+
 def _describe(conn, tot, states, cls_rows, all_rows, cls=(), prefer=frozenset(), proxy=None) -> dict | None:
     # TS の計算がある枠のうち、いちばん原子の多い枠＝付加体（前駆錯体・TS・生成物）の枠。
     # 配位子の入れ替え（A + 基質 → TS + 配位子）では出発錯体と TS の原子数が同じになることがあるので、
@@ -654,36 +1003,13 @@ def _describe(conn, tot, states, cls_rows, all_rows, cls=(), prefer=frozenset(),
     without.sort(key=lambda st: (-max(s.size for s in st), len(st)))
 
     # 付加体の枠を、前駆錯体・TS・生成物に展開
-    def name_of(r):
-        return r["display_name"] or r["name"]
-
+    name_of = _name_of
     big_states = []
-    ts = _dedupe(big.ts(), prefer)
-    stable = _dedupe(big.stable(), prefer)
-    before = [r for r in stable if BEFORE_WORDS.search(r["name"]) and not AFTER_WORDS.search(r["name"])]
-    after = [r for r in stable if r not in before]
-    order_note = None
-    if stable and not before and not after:
-        after = stable
-    if len(stable) >= 2 and not (before and after):
-        order_note = "前駆錯体と生成物の区別は名前から推定できませんでした。図の行を上下で並べ替えてください。"
+    path = _adduct_path(big, prefer, proxy)
+    ts, stable, before, after = path.ts, path.stable, path.before, path.after
+    kinds, ordered, order_note = path.kinds, path.ordered, path.note
     missing: list[str] = []
 
-    # 名前の順（前駆錯体→TS→生成物）を出発点に、構造の近さで並べ直す。
-    # 例：前駆錯体→[2+2] の TS→4員環→挿入の TS→6員環。名前だけでは 4員環と6員環の前後が決まらない。
-    kinds = {id(r): "pre" for r in before}
-    kinds.update({id(r): "ts" for r in ts})
-    kinds.update({id(r): "post" for r in after})
-    named = before + ts + after
-    ordered = named
-    if len(named) >= 3:
-        start = before[0] if before else named[0]
-        others = [r for r in named if r is not start]
-        chained, all_ok = _path_order(start, others, kinds, proxy) or _chain_order(start, others)
-        if all_ok:
-            ordered = chained
-            if before or ts:
-                order_note = None
     for st in with_big:
         others = [s for s in st if s is not big]
         seq = [(r, kinds[id(r)]) for r in ordered]
@@ -703,16 +1029,7 @@ def _describe(conn, tot, states, cls_rows, all_rows, cls=(), prefer=frozenset(),
     seen_missing = set()
 
     def pick(slot):
-        # 「この計算を使う」と指定した計算があればそれ。なければ、同じ組成の計算が複数（スピン多重度違い・
-        # 配座違いなど）あるとき G がいちばん低いもの
-        u = slot.stable() or slot.usable()
-        pinned = [r for r in u if r["key"] in prefer]
-        if pinned:
-            return max(pinned, key=lambda r: r["sort_time"] or 0), None
-        if u:
-            return min(u, key=lambda r: r["g"]), None
-        b = slot.best()
-        return b, _problem(b) if b is not None else "計算がない"
+        return _pick(slot, prefer)
 
     def add_missing(msg):
         if msg not in seen_missing:
@@ -758,13 +1075,6 @@ def _describe(conn, tot, states, cls_rows, all_rows, cls=(), prefer=frozenset(),
     after_without.sort(key=lambda st: -len(st))
     without = [st for st in without if st not in after_without]
 
-    def cand(r):
-        return {"key": r["key"], "name": name_of(r), "g": r["g"], "n_imag": r["n_imag"], "mult": r.get("multiplicity")}
-
-    def plain_alts(slot):
-        u = slot.stable() or slot.usable()
-        return [cand(r) for r in sorted(u, key=lambda r: r["g"])] if len(u) > 1 else []
-
     def add_state(keys, names, ok, formulas, alt):
         nonlocal ready_states
         spec_states.append({"label": label_for(names), "calcs": keys})
@@ -780,7 +1090,7 @@ def _describe(conn, tot, states, cls_rows, all_rows, cls=(), prefer=frozenset(),
             keys.append(r["key"])
             names.append(name_of(r))
             fs.append(s.formula)
-            alt.append(plain_alts(s))
+            alt.append(_plain_alts(s))
             if prob:
                 ok = False
                 slot_problem(s, r, prob)
@@ -788,7 +1098,6 @@ def _describe(conn, tot, states, cls_rows, all_rows, cls=(), prefer=frozenset(),
 
     for st in without:
         add_plain_state(st)
-    used_big = {id(r) for r, _, _ in big_states}
     for r, kind, others in big_states:
         keys, names, ok, fs = [r["key"]], [name_of(r)], True, [big.formula]
         if kind == "none":
@@ -796,16 +1105,13 @@ def _describe(conn, tot, states, cls_rows, all_rows, cls=(), prefer=frozenset(),
             names = [f"前駆錯体／TS／生成物（{big.formula}、未計算）"]
             alt = [[]]
         else:
-            # 付加体の段の候補：同じ枠で同じ種類（TS か安定構造か）の計算のうち、ほかの段に使っていないもの
-            same = [x for x in big.usable() if (x["n_imag"] == 1) == (kind == "ts")
-                    and (x is r or id(x) not in used_big)]
-            alt = [[cand(x) for x in sorted(same, key=lambda x: x["g"])] if len(same) > 1 else []]
+            alt = [_adduct_alts(path, r)]
         for s in sorted(others, key=lambda s: -s.size):
             o, prob = pick(s)
             keys.append(o["key"])
             names.append(name_of(o))
             fs.append(s.formula)
-            alt.append(plain_alts(s))
+            alt.append(_plain_alts(s))
             if prob:
                 ok = False
                 slot_problem(s, o, prob)
