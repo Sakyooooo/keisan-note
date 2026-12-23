@@ -1,9 +1,13 @@
 import { ReactNode, useEffect, useRef, useState } from "react";
 import { DiagramResult } from "../api";
 import { diagramHeight, DIAGRAM_W, diagramRows, diagramWidth, downloadPng, downloadSvg, svgToPng, ViewBox } from "./EnergyDiagram";
+import { copyHtml, diagramDocx, diagramHtml, DOCX_TYPE } from "./docx3d";
 import { copyImage, diagramGlb } from "./export3d";
 import { downloadBytes } from "./glb";
 import { View } from "./molview";
+
+/** Word の標準の余白で、本文に入る図の大きさ（cm） */
+const PAPER = { tate: { w: 15, h: 22 }, yoko: { w: 24.5, h: 14.5 } };
 
 /** エネルギー図のまわり：全画面表示と、Word に貼るための書き出し（画像のコピー・SVG・PNG・3D モデル .glb） */
 export default function DiagramFrame({ res, svgRef, fname, views, showH, structs, rows: wantRows, onRows, children }: {
@@ -18,7 +22,7 @@ export default function DiagramFrame({ res, svgRef, fname, views, showH, structs
   const body = useRef<HTMLDivElement>(null);
   // full：ブラウザの全画面（Fullscreen API）。使えないときは画面いっぱいの重ね表示（"css"）
   const [full, setFull] = useState<false | "api" | "css">(false);
-  const [msg, setMsg] = useState<{ text: string; err?: boolean } | null>(null);
+  const [msg, setMsg] = useState<{ text: string; err?: boolean; long?: boolean } | null>(null);
   // 全画面での図の横幅（画面の縦横比に合わせる）と拡大（倍率と中心。図の単位）
   const rows = diagramRows(res, wantRows);
   const baseH = diagramHeight(res, structs, rows);
@@ -124,7 +128,7 @@ export default function DiagramFrame({ res, svgRef, fname, views, showH, structs
   }, [full]);
   useEffect(() => {
     if (!msg) return;
-    const t = setTimeout(() => setMsg(null), msg.err ? 8000 : 3000);
+    const t = setTimeout(() => setMsg(null), msg.err || msg.long ? 10000 : 3000);
     return () => clearTimeout(t);
   }, [msg]);
 
@@ -147,6 +151,40 @@ export default function DiagramFrame({ res, svgRef, fname, views, showH, structs
   };
 
   const hasMol = structs && res.states.some((s) => s.structures && s.structures.length);
+  const [busy, setBusy] = useState<false | "copy" | "save">(false);
+  // 貼る先の用紙。はみ出さないように、標準の余白の本文に収まる大きさでコピーする
+  const [paper, setPaper] = useState<keyof typeof PAPER>("tate");
+  // 作るのに時間がかかって、ブラウザが「押した直後」と見なさなくなったときに、もう一度押してもらうための控え
+  const ready = useRef<string | null>(null);
+  const copy3d = async () => {
+    const svg = svgRef.current;
+    if (!svg) return;
+    setBusy("copy");
+    try {
+      const html = ready.current || await diagramHtml(svg, res, views, showH, PAPER[paper], new Uint8Array(await (await svgToPng(svg, 2)).arrayBuffer()));
+      if (copyHtml(html, fname)) {
+        ready.current = null;
+        setMsg({ text: "コピーしました。貼りたい Word の文書で Ctrl+V を押してください", long: true });
+      } else {
+        ready.current = html;
+        setMsg({ text: "準備ができました。もう一度「回せる図をコピー」を押してください", long: true });
+      }
+    } catch (e) {
+      setMsg({ text: `コピーできませんでした：${String((e as Error).message || e)}`, err: true });
+    } finally { setBusy(false); }
+  };
+  useEffect(() => { ready.current = null; }, [res, views, showH, paper, rows, structs, width, H]);
+  const docx = async () => {
+    const svg = svgRef.current;
+    if (!svg) return;
+    setBusy("save");
+    try {
+      downloadBytes(await diagramDocx(svg, res, views, showH), `${fname}_3D.docx`, DOCX_TYPE);
+      setMsg({ text: "Word ファイルを保存しました。開いて Ctrl+A → Ctrl+C でコピーし、貼りたい文書で Ctrl+V", long: true });
+    } catch (e) {
+      setMsg({ text: `Word ファイルを作れませんでした：${String((e as Error).message || e)}`, err: true });
+    } finally { setBusy(false); }
+  };
   const glb = (which: number | null) => {
     try {
       const bytes = diagramGlb(res, views, showH, which);
@@ -176,6 +214,22 @@ export default function DiagramFrame({ res, svgRef, fname, views, showH, structs
         <button type="button" onClick={() => svgRef.current && downloadSvg(svgRef.current, fname)}
           title="拡大しても荒れない図（SVG）を保存します。Word の「挿入 → 画像」で入れられます">SVG</button>
         <button type="button" onClick={() => svgRef.current && downloadPng(svgRef.current, fname)} title="画像（PNG）を保存します">PNG</button>
+        {hasMol && (
+          <button type="button" onClick={copy3d} disabled={!!busy} title="構造をマウスで回せる 3D モデルのまま、エネルギー図をコピーします。貼りたい Word の文書で Ctrl+V を押すだけです">
+            {busy === "copy" ? "コピー中…" : "回せる図をコピー"}
+          </button>
+        )}
+        {hasMol && (
+          <select value={paper} onChange={(e) => setPaper(e.target.value as keyof typeof PAPER)} aria-label="貼る先の用紙" title="回せる図を、貼る先の用紙に収まる大きさでコピーします">
+            <option value="tate">A4 縦に合わせる</option>
+            <option value="yoko">A4 横に合わせる</option>
+          </select>
+        )}
+        {hasMol && (
+          <button type="button" onClick={docx} disabled={!!busy} title="エネルギー図を Word ファイルにします。構造は 1 つずつ 3D モデルなので、Word の中でマウスで回せます。開いて全部を選んでコピーすれば、ほかの文書にも貼れます">
+            {busy === "save" ? "作成中…" : "構造を回せる図 (.docx)"}
+          </button>
+        )}
         {hasMol && (
           <select value="" onChange={(e) => { const v = e.target.value; e.target.value = ""; if (v) glb(v === "all" ? null : Number(v)); }}
             aria-label="構造を 3D モデル（.glb）で保存" title="各段の構造を、図と同じ向きで 3D モデル（.glb）にします。Word の「挿入 → 3D モデル」で、文書の中でマウスで回せます">

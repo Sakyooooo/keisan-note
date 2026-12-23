@@ -85,7 +85,8 @@ type Props = {
 };
 
 /** 球棒モデル。pr（投影済み）を中心 (cx, cy)・倍率 sc で描く。 */
-function Mol({ pr, sc, cx, cy, interactive, onDown, onReset }: {
+function Mol({ id, pr, sc, cx, cy, interactive, onDown, onReset }: {
+  id: string; // 段の番号と、その段で何番目の構造か（書き出しで使う）
   pr: Projected; sc: number; cx: number; cy: number; interactive: boolean;
   onDown?: (e: React.PointerEvent) => void; onReset?: () => void;
 }) {
@@ -130,7 +131,7 @@ function Mol({ pr, sc, cx, cy, interactive, onDown, onReset }: {
   items.sort((a, b) => b.z - a.z);
   const bx = X(pr.minX) - 4, by = Y(pr.minY) - (pr.pts.some((p) => isMetal(p.el)) ? 14 : 4);
   return (
-    <g onPointerDown={interactive ? onDown : undefined} onDoubleClick={interactive ? onReset : undefined}
+    <g data-mol={id} data-at={`${cx} ${cy} ${sc}`} onPointerDown={interactive ? onDown : undefined} onDoubleClick={interactive ? onReset : undefined}
       style={interactive ? { cursor: "grab", touchAction: "none" } : undefined}>
       <rect x={bx} y={by} width={X(pr.maxX) + 4 - bx} height={Y(pr.maxY) + 4 - by} fill="#FFFFFF" fillOpacity="0.9" rx="6" />
       {items.map((it) => it.el)}
@@ -330,7 +331,7 @@ const EnergyDiagram = forwardRef<SVGSVGElement, Props>(function EnergyDiagram(
             return (
               <g key={"m" + p.i}>
                 {sts.map((st, k) => (
-                  <Mol key={st.key + k} pr={project(st.atoms as Atom[], viewOf(p.i, st.key), showH)} sc={lay.sc}
+                  <Mol key={st.key + k} id={`${p.i} ${k}`} pr={project(st.atoms as Atom[], viewOf(p.i, st.key), showH)} sc={lay.sc}
                     cx={left + lay.centers[k].x} cy={molTop + lay.centers[k].y} interactive={interactive}
                     onDown={startDrag(p.i, st.key)}
                     onReset={() => { onView?.(p.i, st.key, undefined); onOffset?.(p.i, undefined); }} />
@@ -391,7 +392,7 @@ const EnergyDiagram = forwardRef<SVGSVGElement, Props>(function EnergyDiagram(
 export default EnergyDiagram;
 
 /** 書き出し用：拡大していても図全体（data-full の範囲）の SVG 文字列と大きさ */
-function fullSvg(svg: SVGSVGElement): { text: string; w: number; h: number } {
+export function fullSvg(svg: SVGSVGElement): { el: SVGSVGElement; text: string; w: number; h: number } {
   const c = svg.cloneNode(true) as SVGSVGElement;
   const full = svg.getAttribute("data-full");
   if (full) c.setAttribute("viewBox", full);
@@ -399,7 +400,7 @@ function fullSvg(svg: SVGSVGElement): { text: string; w: number; h: number } {
   const [, , w, h] = (full || `0 0 ${W} ${H0}`).split(/\s+/).map(Number);
   c.setAttribute("width", String(w));
   c.setAttribute("height", String(h));
-  return { text: new XMLSerializer().serializeToString(c), w, h };
+  return { el: c, text: new XMLSerializer().serializeToString(c), w, h };
 }
 
 export function downloadSvg(svg: SVGSVGElement, name: string) {
@@ -411,15 +412,19 @@ export function downloadSvg(svg: SVGSVGElement, name: string) {
 /** 図を PNG にする（scale 倍の解像度、白地）。拡大していても図全体 */
 export function svgToPng(svg: SVGSVGElement, scale = 2): Promise<Blob> {
   const { text, w, h } = fullSvg(svg);
+  return svgTextToPng(text, w, h, scale, "#fff");
+}
+
+/** SVG の文字列を PNG にする。bg は背景の色（null なら透明） */
+export function svgTextToPng(text: string, w: number, h: number, scale: number, bg: string | null): Promise<Blob> {
   return new Promise((resolve, reject) => {
     const img = new Image();
     img.onload = () => {
       const c = document.createElement("canvas");
-      c.width = w * scale;
-      c.height = h * scale;
+      c.width = Math.max(1, Math.round(w * scale));
+      c.height = Math.max(1, Math.round(h * scale));
       const ctx = c.getContext("2d")!;
-      ctx.fillStyle = "#fff";
-      ctx.fillRect(0, 0, c.width, c.height);
+      if (bg) { ctx.fillStyle = bg; ctx.fillRect(0, 0, c.width, c.height); }
       ctx.drawImage(img, 0, 0, c.width, c.height);
       c.toBlob((b) => (b ? resolve(b) : reject(new Error("PNG を作れませんでした"))), "image/png");
     };
