@@ -947,8 +947,8 @@ def _describe_chain(seq, links, sl, by_vec, related, all_rows, cls, prefer) -> d
             fs += [s.formula] * count[id(s)]
             alt += [al] + [[]] * (count[id(s)] - 1)  # 同じ化学種の 2 つ目からは候補を繰り返さない
         st = {"label": " + ".join(n for n, _ in names), "calcs": keys}
-        # 構造は、その段で名前を出した化学種だけ載せる（待っているだけの基質・配位子と、2 つ以上ある化学種は載せない）
-        hide = sorted({k for k in keys} - {k for _, k in names if k == keys[0] or keys.count(k) == 1})
+        # 構造は、その段で名前を出した化学種だけ載せる（待っているだけの基質・配位子は「＋他 n 分子」になる）
+        hide = sorted({k for k in keys} - {k for _, k in names})
         if hide:
             st["hide"] = hide
         spec_states.append(st)
@@ -969,7 +969,7 @@ def _describe_chain(seq, links, sl, by_vec, related, all_rows, cls, prefer) -> d
     total = _total(start)
     note = ("続けて起こる反応を 1 つの図につないだ。出発は " + head
             + "".join(f" + {n}{f' × {c}' if c > 1 else ''}" for n, c in waiting.items())
-            + "。段の名前と構造は、その段で変わる化学種だけを出している（値には全部の化学種を入れている）")
+            + "。段の名前と構造は、その段で変わる化学種だけを出し、残りは「＋他 n 分子」とした（値には全部の化学種を入れている）")
     folders = Counter(_dir_of(r) for r in seq[0].big.calcs)
     sys_key = "|".join([*map(str, cls), _formula_str(Counter(dict(total[0]))), str(total[1]),
                         "→".join(f"{c.big.formula}/{c.big.charge}" for c in seq),

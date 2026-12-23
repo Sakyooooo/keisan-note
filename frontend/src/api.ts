@@ -162,8 +162,10 @@ export type DiagramSpec = {
     hide?: string[]; // 構造を載せない計算
     views?: Record<string, StateView>; // 計算ごとの向き
     offset?: { x: number; y: number }; // 構造の位置のずらし
+    restOpen?: boolean; // 「＋他 n 分子」を開いて名前を出す
   }[];
   qty: "G" | "H" | "E"; std1M: boolean; notes?: string[]; structs?: boolean; showH?: boolean; hideLabels?: boolean;
+  hideRest?: boolean; // 「＋他 n 分子」を描かない
   rows?: number; // 図を上下に分ける数（1 か 2。なければ段の数で決める）
 };
 /** 完成形として保存したときの値（あとで計算が変わったら知らせるため） */
@@ -173,7 +175,7 @@ export type DiagramItem = { key: string; id?: number; name: string; value?: numb
 export type DiagramResult = {
   qty: string; label: string; std1M: boolean; T: number; corr: number;
   states: { label: string; items: DiagramItem[]; sum: number | null; rel: number | null; missing: string[]; n_species: number; is_ts: boolean;
-    structures: { key: string; name: string; source: string | null; atoms: [string, number, number, number][] }[] }[];
+    structures: { key: string; n?: number; name: string; source: string | null; atoms: [string, number, number, number][] }[] }[];
   checks: { ok: boolean | null; label: string; detail: string }[];
 };
 export type Choice = { key: string; id: number; name: string; formula: string; charge: number; mult: number; status: string; has_g: boolean; basis: string; group: string | null };
