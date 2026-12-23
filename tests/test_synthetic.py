@@ -500,6 +500,9 @@ def test_auto_chain_two_sites(tmp_path):
     assert all(c == comp[0] for c in comp)
     # 待っているだけの基質は構造を載せない
     assert sy["spec"]["states"][3]["hide"] == ["Small/PH3", "Small/ace"]
+    # 反応に入る基質は、4 分子でも構造を 1 つだけ載せて数を付ける
+    assert "hide" not in sy["spec"]["states"][0]
+    assert [(x["name"], x["n"]) for x in res["states"][0]["structures"]] == [("A", 1), ("ace", 4)]
     # 1 回分ずつの図も 1 枚ずつ残り、余分な化学種を足しただけの図は出ない
     rest = [s for s in ss if not s.get("chain")]
     assert sorted(s["spec"]["states"][0]["label"] for s in rest) == ["A + ace", "half + ace"], [s["title"] for s in rest]

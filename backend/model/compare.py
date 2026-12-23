@@ -299,13 +299,15 @@ def seed_presets(conn):
 
 def _state_structures(s: dict, rows: dict) -> list:
     """図に載せる構造（状態の化学種を計算の並び順で全部）。state["hide"] にある計算は載せない。
+    同じ計算が 2 つ以上あれば 1 つだけ載せ、n に数を入れる。
     古い定義の state["struct"]：""＝載せない、計算のキー＝その計算だけ。"""
     want = s.get("struct")
     if want == "":
         return []
     hide = set(s.get("hide") or [])
     out = []
-    for k in s.get("calcs", []):
+    calcs = s.get("calcs", [])
+    for k in dict.fromkeys(calcs):
         r = rows.get(k)
         if r is None or not r["structure_json"] or k in hide or (want and k != want):
             continue
@@ -313,7 +315,7 @@ def _state_structures(s: dict, rows: dict) -> list:
             atoms = [a for a in json.loads(r["structure_json"]) if a.get("el") not in ("Bq", "X")]
         except Exception:
             continue
-        out.append({"key": k, "name": r["display_name"], "source": r["structure_source"],
+        out.append({"key": k, "n": calcs.count(k), "name": r["display_name"], "source": r["structure_source"],
                     "atoms": [[a["el"], round(a["x"], 4), round(a["y"], 4), round(a["z"], 4)] for a in atoms]})
     return out
 

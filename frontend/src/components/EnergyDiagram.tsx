@@ -6,6 +6,7 @@ import { Atom, atomColor, atomRadius, dragRotate, isMetal, project, Projected, V
 const W = 960;
 const H0 = 520;
 const H1 = 760; // 構造を載せるときの高さ
+const REST_LH = 16; // 「＋他 n 分子」の行の高さ
 const M = { l: 78, r: 24, t: 48, b: 96, b2: 64, gap: 78 }; // b2・gap は上下に分けたときの下の余白と、上下の間
 
 function niceStep(range: number) {
@@ -21,6 +22,14 @@ function splitLabel(s: string): string[] {
   if (parts.length === 1 || s.length <= 16) return [s];
   if (parts.length === 2) return [parts[0], "+ " + parts[1]];
   return [parts[0] + " + " + parts[1], ...parts.slice(2).map((p) => "+ " + p)];
+}
+
+/** 名前にも構造にも出していない、待っているだけの分子（名前と数） */
+function restOf(s: DiagramResult["states"][number], hide: string[]): { name: string; n: number }[] {
+  const shown = new Set(s.label.split(/\s+\+\s+/).map((x) => x.trim()));
+  const out = new Map<string, number>();
+  s.items.forEach((it) => { if (hide.includes(it.key) && !shown.has(it.name)) out.set(it.name, (out.get(it.name) || 0) + 1); });
+  return [...out].map(([name, n]) => ({ name, n }));
 }
 
 export type MolViews = Record<string, View>;
@@ -67,6 +76,9 @@ type Props = {
   view?: ViewBox | null;
   /** false で各段の名前（状態のラベル）を描かない */
   labels?: boolean;
+  /** 段ごとの、構造を隠した計算と「＋他 n 分子」を開いているか。なければ「＋他 n 分子」を描かない */
+  rest?: { hide: string[]; open: boolean }[];
+  onRest?: (state: number) => void;
   views?: (MolViews | undefined)[]; offsets?: (Offset | undefined)[];
   onView?: (state: number, key: string, v: View | undefined) => void;
   onOffset?: (state: number, o: Offset | undefined) => void;
@@ -180,7 +192,7 @@ function arrange(sz: Sz[], W: number, H: number) {
 }
 
 const EnergyDiagram = forwardRef<SVGSVGElement, Props>(function EnergyDiagram(
-  { res, title, structs = true, showH = false, labels = true, views = [], offsets = [], onView, onOffset, width, height, rows = 1, view }, ref) {
+  { res, title, structs = true, showH = false, labels = true, rest, onRest, views = [], offsets = [], onView, onOffset, width, height, rows = 1, view }, ref) {
   const W = Math.max(DIAGRAM_W, Math.round(width || DIAGRAM_W));
   const withMol = structs && res.states.some((s) => s.structures && s.structures.length);
   const interactive = !!onView;
@@ -225,6 +237,12 @@ const EnergyDiagram = forwardRef<SVGSVGElement, Props>(function EnergyDiagram(
     if (d?.last?.off) onOffset?.(d.i, d.last.off);
     setLive(null);
   };
+  const restLines = res.states.map((s, i) => {
+    const r = rest?.[i] ? restOf(s, rest[i].hide) : [];
+    if (!r.length) return [];
+    const total = r.reduce((a, x) => a + x.n, 0);
+    return rest![i].open ? r.map((x) => `+ ${x.name}${x.n > 1 ? ` ×${x.n}` : ""}`) : [`＋他 ${total} 分子`];
+  });
   const two = rows === 2;
   const H = Math.round(height || diagramHeight(res, structs, two ? 2 : 1));
   const all = res.states.map((s, i) => ({ i, v: s.rel, label: s.label, ts: s.is_ts }));
@@ -296,9 +314,10 @@ const EnergyDiagram = forwardRef<SVGSVGElement, Props>(function EnergyDiagram(
             if (!sts.length || p.v === null || (cont && p === pts[0])) return null; // 続きの最初の段の構造は上にある
             const v = p.v;
             const nl = labels ? splitLabel(p.label).length : 0;
+            const restH = restLines[p.i].length * REST_LH;
             const w = Math.min(slot * 0.98, 300 * Math.max(1, Math.min(2, slot / 192)));
             const aboveTop = top - 6, aboveBot = y(v) - 40;
-            const belowTop = nl ? y(v) + 28 + (nl - 1) * 19 + 12 : y(v) + 16, belowBot = top + ph + 4;
+            const belowTop = (nl ? y(v) + 28 + (nl - 1) * 19 + 12 : y(v) + 16) + restH, belowBot = top + ph + 4;
             const up = aboveBot - aboveTop >= belowBot - belowTop;
             const room = up ? aboveBot - aboveTop : belowBot - belowTop;
             const h = Math.max(60, Math.min(200 * Math.max(1, H / H1), room));
@@ -316,6 +335,15 @@ const EnergyDiagram = forwardRef<SVGSVGElement, Props>(function EnergyDiagram(
                     onDown={startDrag(p.i, st.key)}
                     onReset={() => { onView?.(p.i, st.key, undefined); onOffset?.(p.i, undefined); }} />
                 ))}
+                {sts.map((st, k) => {
+                  // 同じ分子が 2 つ以上あるときは、構造は 1 つだけ描いて「×n」を付ける
+                  if (!st.n || st.n < 2) return null;
+                  const right = lay.centers[k].x + ((base[k].maxX - base[k].minX + 0.6) * lay.sc) / 2 + 3;
+                  const fits = right + 24 <= w;
+                  const cy0 = lay.centers[k].y;
+                  return <text key={"n" + k} x={left + (fits ? right : w)} y={molTop + (fits ? cy0 + 5 : cy0 + ((base[k].maxY - base[k].minY) * lay.sc) / 2 + 12)}
+                    fontSize="15" fontWeight="700" textAnchor={fits ? "start" : "end"} fill="#17191C">×{st.n}</text>;
+                })}
                 {lay.plus.map((q, k) => (
                   <text key={"p" + k} x={left + q.x} y={molTop + q.y + 7} fontSize="20" fontWeight="700" textAnchor="middle" fill="#17191C">+</text>
                 ))}
@@ -339,6 +367,15 @@ const EnergyDiagram = forwardRef<SVGSVGElement, Props>(function EnergyDiagram(
               <g key={p.i}>
                 <line x1={cx(p.i) - bar / 2} y1={y(v)} x2={cx(p.i) + bar / 2} y2={y(v)} stroke={color} strokeWidth="6" />
                 <text x={cx(p.i)} y={y(v) - 14} fontSize="20" fontWeight="700" textAnchor="middle" fill={color}>{fmt(v)}</text>
+                {restLines[p.i].length > 0 && (
+                  <g onClick={onRest ? () => onRest(p.i) : undefined} onPointerDown={(e) => e.stopPropagation()} style={onRest ? { cursor: "pointer" } : undefined}>
+                    <title>{"この段で待っているだけの分子（ΔG には入っています）："
+                      + restOf(res.states[p.i], rest![p.i].hide).map((x) => `${x.name} ×${x.n}`).join("、")}</title>
+                    {restLines[p.i].map((l, k) => (
+                      <text key={k} x={cx(p.i)} y={y(v) + 27 + lines.length * 19 + k * REST_LH} fontSize="12.5" textAnchor="middle" fill="#6B737C">{l}</text>
+                    ))}
+                  </g>
+                )}
                 {lines.map((l, k) => (
                   <text key={k} x={cx(p.i)} y={y(v) + 28 + k * 19} fontSize="15" textAnchor="middle" fill="#17191C">{l}</text>
                 ))}

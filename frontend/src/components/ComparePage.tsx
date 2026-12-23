@@ -336,6 +336,9 @@ export default function ComparePage({ onOpenCalc, incoming, onIncomingUsed, fold
           <label className="small row-wrap" title="各段の下の名前（状態のラベル）をまとめて隠します。エネルギーの数値は残ります。名前は消えないので、チェックを入れ直せば戻ります">
             <input type="checkbox" checked={!spec.hideLabels} onChange={(e) => edit((s) => { const t = { ...s }; if (e.target.checked) delete t.hideLabels; else t.hideLabels = true; return t; })} />名前を表示
           </label>
+          <label className="small row-wrap" title="その段で変わらず待っているだけの分子（基質・外れた配位子など）を、名前の下に「＋他 n 分子」とまとめて出します。図の中でクリックすると名前が出ます">
+            <input type="checkbox" checked={!spec.hideRest} disabled={!!spec.hideLabels} onChange={(e) => edit((s) => { const t = { ...s }; if (e.target.checked) delete t.hideRest; else t.hideRest = true; return t; })} />他の分子
+          </label>
           <button type="button" onClick={exportJson} title="図の定義（どの計算をどう足すか）を保存。別のパソコンやブラウザ版で読み込めます">定義を保存</button>
           <label className="filebtn" title="保存した図の定義を読み込む">
             定義を読み込む
@@ -359,7 +362,9 @@ export default function ComparePage({ onOpenCalc, incoming, onIncomingUsed, fold
             <DiagramFrame res={res} svgRef={svgRef} fname={fname} views={spec.states.map((x) => x.views)} showH={!!spec.showH} structs={spec.structs !== false}
               rows={spec.rows} onRows={(n) => edit((s) => ({ ...s, rows: n }))}>
               {({ width, height, rows, view }) => (
-              <EnergyDiagram ref={svgRef} width={width} height={height} rows={rows} view={view} res={res} title={cur.title} structs={spec.structs !== false} showH={!!spec.showH} labels={!spec.hideLabels} views={spec.states.map((x) => x.views)} offsets={spec.states.map((x) => x.offset)}
+              <EnergyDiagram ref={svgRef} width={width} height={height} rows={rows} view={view} res={res} title={cur.title} structs={spec.structs !== false} showH={!!spec.showH} labels={!spec.hideLabels} rest={spec.hideRest || spec.hideLabels ? undefined : spec.states.map((x) => ({ hide: x.hide || [], open: !!x.restOpen }))}
+            onRest={(i) => setState(i, (x) => { if (x.restOpen) delete x.restOpen; else x.restOpen = true; })}
+            views={spec.states.map((x) => x.views)} offsets={spec.states.map((x) => x.offset)}
             onView={(i, key, v) => setState(i, (x) => { const vs = { ...(x.views || {}) }; if (v) vs[key] = v; else delete vs[key]; x.views = vs; if (!Object.keys(vs).length) delete x.views; })}
             onOffset={(i, o) => setState(i, (x) => { if (o) x.offset = o; else delete x.offset; })} />
               )}
