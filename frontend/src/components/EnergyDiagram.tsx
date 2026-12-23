@@ -6,7 +6,7 @@ import { Atom, atomColor, atomRadius, dragRotate, isMetal, project, Projected, V
 const W = 960;
 const H0 = 520;
 const H1 = 760; // 構造を載せるときの高さ
-const M = { l: 78, r: 24, t: 48, b: 96 };
+const M = { l: 78, r: 24, t: 48, b: 96, b2: 64, gap: 78 }; // b2・gap は上下に分けたときの下の余白と、上下の間
 
 function niceStep(range: number) {
   const raw = range / 5;
@@ -25,16 +25,33 @@ function splitLabel(s: string): string[] {
 
 export type MolViews = Record<string, View>;
 export type Offset = { x: number; y: number };
-/** 図の高さ（構造を載せるときは高くする） */
-export function diagramHeight(res: DiagramResult, structs = true) {
+/** 図の高さ（構造を載せるときは高くする）。上下に分けるときは、1 画面に収まる高さにする */
+export function diagramHeight(res: DiagramResult, structs = true, rows = 1) {
+  if (rows === 2) return H0 * 2;
   return structs && res.states.some((s) => s.structures && s.structures.length) ? H1 : H0;
+}
+/** 上下に分けない図の段数の上限。これより多い図は、指定がなければ上下 2 つに分ける */
+const ONE_ROW_MAX = 10;
+export function diagramRows(res: DiagramResult, want?: number) {
+  const n = res.states.length;
+  if (n < 5) return 1;
+  return want === 1 || want === 2 ? want : n > ONE_ROW_MAX ? 2 : 1;
+}
+/** 上下に分ける位置（上の最後の段の番号）。まん中あたりの安定構造のうち、いちばん低い段で分ける */
+function splitAt(res: DiagramResult) {
+  const n = res.states.length, mid = (n - 1) / 2, span = Math.max(1, n * 0.15);
+  let best = Math.round(mid), low = Infinity;
+  res.states.forEach((s, i) => {
+    if (Math.abs(i - mid) <= span && !s.is_ts && s.rel !== null && s.rel < low) { low = s.rel; best = i; }
+  });
+  return best;
 }
 export const DIAGRAM_W = W;
 const SLOT_MIN = 120; // 1 段あたりの最小の幅。段の名前と構造が隣と重ならないようにする
-/** 図の標準の横幅。10 段までは決まった幅、それより多いと段の数に合わせて広げる */
-export function diagramWidth(res: DiagramResult) {
-  const n = res.states.length;
-  return n <= 10 ? W : M.l + M.r + SLOT_MIN * n;
+/** 図の標準の横幅。横に並ぶのが 10 段までは決まった幅、それより多いと段の数に合わせて広げる */
+export function diagramWidth(res: DiagramResult, rows = 1) {
+  const n = rows === 2 ? Math.max(splitAt(res) + 1, res.states.length - splitAt(res)) : res.states.length;
+  return n <= ONE_ROW_MAX ? W : M.l + M.r + SLOT_MIN * n;
 }
 export type ViewBox = { x: number; y: number; w: number; h: number };
 
@@ -42,6 +59,10 @@ type Props = {
   res: DiagramResult; title: string; structs?: boolean; showH?: boolean;
   /** 図の横幅（viewBox の単位）。全画面では画面の縦横比に合わせて広げる */
   width?: number;
+  /** 図の高さ（viewBox の単位）。全画面で縦が余るときに伸ばす */
+  height?: number;
+  /** 2 なら図を上下 2 つに分ける（下は上の最後の段から続ける） */
+  rows?: number;
   /** 拡大しているときに見せる範囲（viewBox）。null なら全体 */
   view?: ViewBox | null;
   /** false で各段の名前（状態のラベル）を描かない */
@@ -159,7 +180,7 @@ function arrange(sz: Sz[], W: number, H: number) {
 }
 
 const EnergyDiagram = forwardRef<SVGSVGElement, Props>(function EnergyDiagram(
-  { res, title, structs = true, showH = false, labels = true, views = [], offsets = [], onView, onOffset, width, view }, ref) {
+  { res, title, structs = true, showH = false, labels = true, views = [], offsets = [], onView, onOffset, width, height, rows = 1, view }, ref) {
   const W = Math.max(DIAGRAM_W, Math.round(width || DIAGRAM_W));
   const withMol = structs && res.states.some((s) => s.structures && s.structures.length);
   const interactive = !!onView;
@@ -204,107 +225,128 @@ const EnergyDiagram = forwardRef<SVGSVGElement, Props>(function EnergyDiagram(
     if (d?.last?.off) onOffset?.(d.i, d.last.off);
     setLive(null);
   };
-  const H = withMol ? H1 : H0;
-  const pts = res.states.map((s, i) => ({ i, v: s.rel, label: s.label, ts: s.is_ts }));
-  const vals = pts.map((p) => p.v).filter((v): v is number => v !== null);
-  let lo = Math.min(0, ...vals);
-  let hi = Math.max(0, ...vals);
-  if (hi - lo < 1) hi = lo + 1;
-  const step = niceStep(hi - lo);
-  lo = Math.floor((lo - step * 0.4) / step) * step;
-  hi = Math.ceil((hi + step * 0.3) / step) * step;
+  const two = rows === 2;
+  const H = Math.round(height || diagramHeight(res, structs, two ? 2 : 1));
+  const all = res.states.map((s, i) => ({ i, v: s.rel, label: s.label, ts: s.is_ts }));
+  // 上下に分けるときは、上の最後の段を下の最初にもう一度描いて、つながりが分かるようにする
+  const cut = two ? splitAt(res) : all.length - 1;
+  const parts = two ? [all.slice(0, cut + 1), all.slice(cut)] : [all];
+  const n = Math.max(1, ...parts.map((p) => p.length));
   const pw = W - M.l - M.r;
-  const ph = H - M.t - M.b;
-  const y = (v: number) => M.t + ph - ((v - lo) / (hi - lo)) * ph;
-  const n = Math.max(pts.length, 1);
   const slot = pw / n;
   const bar = Math.min(150, slot * 0.6);
-  const cx = (i: number) => M.l + slot * (i + 0.5);
-  const ticks: number[] = [];
-  for (let t = lo; t <= hi + 1e-9; t += step) ticks.push(Math.round(t * 1000) / 1000);
+  const range = (ps: typeof all) => {
+    const vals = ps.map((p) => p.v).filter((v): v is number => v !== null);
+    const lo = two && vals.length ? Math.min(...vals) : Math.min(0, ...vals);
+    const hi = two && vals.length ? Math.max(...vals) : Math.max(0, ...vals);
+    return { lo, hi: hi - lo < 1 ? lo + 1 : hi };
+  };
+  const ranges = parts.map(range);
+  const step = niceStep(Math.max(...ranges.map((r) => r.hi - r.lo)));
+  const bounds = ranges.map((r) => ({ lo: Math.floor((r.lo - step * 0.4) / step) * step, hi: Math.ceil((r.hi + step * 0.3) / step) * step }));
+  // 目盛りの細かさ（1 kcal/mol の長さ）は上下でそろえ、段の高さをそのまま見比べられるようにする
+  const gap = two ? M.gap : 0;
+  const total = bounds.reduce((a, b) => a + b.hi - b.lo, 0);
+  const plotH = H - M.t - (two ? M.b2 : M.b) - gap;
+  let top0 = M.t;
+  const panels = parts.map((pts, k) => {
+    const { lo, hi } = bounds[k];
+    const ph = (plotH * (hi - lo)) / total;
+    const top = top0;
+    top0 += ph + gap;
+    const ticks: number[] = [];
+    for (let t = lo; t <= hi + 1e-9; t += step) ticks.push(Math.round(t * 1000) / 1000);
+    return { k, pts, lo, hi, ph, top, ticks, cont: k > 0,
+      y: (v: number) => top + ph - ((v - lo) / (hi - lo)) * ph,
+      cx: (i: number) => M.l + slot * (i - pts[0].i + 0.5) };
+  });
   const ylabel = res.label;
   const fmt = (v: number) => (v < 0 ? "−" : "") + Math.abs(v).toFixed(1);
 
   return (
     <svg ref={setRef} onPointerMove={interactive ? onMove : undefined} onPointerUp={interactive ? onUp : undefined} onPointerCancel={interactive ? onUp : undefined} viewBox={view ? `${view.x} ${view.y} ${view.w} ${view.h}` : `0 0 ${W} ${H}`} data-full={`0 0 ${W} ${H}`} xmlns="http://www.w3.org/2000/svg" className="ediag" role="img"
-      aria-label={`${ylabel} の反応エネルギー図：` + pts.map((p) => `${p.label} ${p.v === null ? "値なし" : fmt(p.v)}`).join("、")}
+      aria-label={`${ylabel} の反応エネルギー図：` + all.map((p) => `${p.label} ${p.v === null ? "値なし" : fmt(p.v)}`).join("、")}
       style={{ fontFamily: "'Segoe UI', 'Yu Gothic UI', 'Meiryo', 'Hiragino Sans', sans-serif" }}>
       <rect x="0" y="0" width={W} height={H} fill="#FFFFFF" />
       <text x={W / 2} y={22} fontSize="14" textAnchor="middle" fill="#17191C">{title}</text>
-      {/* y 軸 */}
-      <line x1={M.l} y1={M.t - 8} x2={M.l} y2={M.t + ph} stroke="#17191C" strokeWidth="1.2" />
-      {ticks.map((t) => (
-        <g key={t}>
-          <line x1={M.l - 6} y1={y(t)} x2={M.l} y2={y(t)} stroke="#17191C" strokeWidth="1.2" />
-          <text x={M.l - 10} y={y(t) + 5} fontSize="15" textAnchor="end" fill="#17191C">{t < 0 ? "−" + Math.abs(t) : t}</text>
+      {panels.map(({ k: pk, pts, lo, hi, ph, top, ticks, cont, y, cx }) => (
+        <g key={"panel" + pk}>
+          {/* y 軸 */}
+          <line x1={M.l} y1={top - 8} x2={M.l} y2={top + ph} stroke="#17191C" strokeWidth="1.2" />
+          {ticks.map((t) => (
+            <g key={t}>
+              <line x1={M.l - 6} y1={y(t)} x2={M.l} y2={y(t)} stroke="#17191C" strokeWidth="1.2" />
+              <text x={M.l - 10} y={y(t) + 5} fontSize="15" textAnchor="end" fill="#17191C">{t < 0 ? "−" + Math.abs(t) : t}</text>
+            </g>
+          ))}
+          {lo <= 0 && hi >= 0 && <line x1={M.l} y1={y(0)} x2={W - M.r} y2={y(0)} stroke="#DDDDDD" strokeWidth="1" />}
+          <text transform={`translate(${24}, ${top + ph / 2}) rotate(-90)`} fontSize="16" textAnchor="middle" fill="#17191C">
+            <tspan fontStyle="italic">{ylabel}</tspan> (kcal mol<tspan dy="-6" fontSize="11">−1</tspan><tspan dy="6">)</tspan>
+          </text>
+          {/* 連結の点線 */}
+          {pts.slice(1).map((p, k) => {
+            const a = pts[k];
+            if (a.v === null || p.v === null) return null;
+            return <line key={"c" + k} x1={cx(a.i) + bar / 2} y1={y(a.v)} x2={cx(p.i) - bar / 2} y2={y(p.v)}
+              stroke="#8A8A8A" strokeWidth="1.6" strokeDasharray="5 4" />;
+          })}
+          {/* 構造（段の上か下の空いているほう。状態の化学種を「+」でつないで全部） */}
+          {withMol && pts.map((p) => {
+            const sts = res.states[p.i].structures || [];
+            if (!sts.length || p.v === null || (cont && p === pts[0])) return null; // 続きの最初の段の構造は上にある
+            const v = p.v;
+            const nl = labels ? splitLabel(p.label).length : 0;
+            const w = Math.min(slot * 0.98, 300 * Math.max(1, Math.min(2, slot / 192)));
+            const aboveTop = top - 6, aboveBot = y(v) - 40;
+            const belowTop = nl ? y(v) + 28 + (nl - 1) * 19 + 12 : y(v) + 16, belowBot = top + ph + 4;
+            const up = aboveBot - aboveTop >= belowBot - belowTop;
+            const room = up ? aboveBot - aboveTop : belowBot - belowTop;
+            const h = Math.max(60, Math.min(200 * Math.max(1, H / H1), room));
+            // 大きさと並べ方は既定の向きで決める（回している間に大きさが変わらないように）
+            const base = sts.map((st) => project(st.atoms as Atom[], undefined, showH));
+            const lay = arrange(base.map((b) => ({ w: b.maxX - b.minX + 0.6, h: b.maxY - b.minY + 0.9 })), w, h);
+            const off = offOf(p.i);
+            const left = cx(p.i) - w / 2 + off.x;
+            const molTop = (up ? aboveBot - lay.usedH : belowTop) + off.y;
+            return (
+              <g key={"m" + p.i}>
+                {sts.map((st, k) => (
+                  <Mol key={st.key + k} pr={project(st.atoms as Atom[], viewOf(p.i, st.key), showH)} sc={lay.sc}
+                    cx={left + lay.centers[k].x} cy={molTop + lay.centers[k].y} interactive={interactive}
+                    onDown={startDrag(p.i, st.key)}
+                    onReset={() => { onView?.(p.i, st.key, undefined); onOffset?.(p.i, undefined); }} />
+                ))}
+                {lay.plus.map((q, k) => (
+                  <text key={"p" + k} x={left + q.x} y={molTop + q.y + 7} fontSize="20" fontWeight="700" textAnchor="middle" fill="#17191C">+</text>
+                ))}
+              </g>
+            );
+          })}
+          {/* 段 */}
+          {pts.map((p) => {
+            const color = p.ts ? "#C0392B" : "#222222";
+            const lines = labels ? splitLabel(p.label) : [];
+            if (p.v === null) {
+              return (
+                <g key={p.i}>
+                  <text x={cx(p.i)} y={top + ph / 2} fontSize="13" textAnchor="middle" fill="#8A3E05">値なし</text>
+                  {lines.map((l, k) => <text key={k} x={cx(p.i)} y={top + ph / 2 + 20 + k * 18} fontSize="14" textAnchor="middle" fill="#17191C">{l}</text>)}
+                </g>
+              );
+            }
+            const v = p.v;
+            return (
+              <g key={p.i}>
+                <line x1={cx(p.i) - bar / 2} y1={y(v)} x2={cx(p.i) + bar / 2} y2={y(v)} stroke={color} strokeWidth="6" />
+                <text x={cx(p.i)} y={y(v) - 14} fontSize="20" fontWeight="700" textAnchor="middle" fill={color}>{fmt(v)}</text>
+                {lines.map((l, k) => (
+                  <text key={k} x={cx(p.i)} y={y(v) + 28 + k * 19} fontSize="15" textAnchor="middle" fill="#17191C">{l}</text>
+                ))}
+              </g>
+            );
+          })}
         </g>
       ))}
-      <line x1={M.l} y1={y(0)} x2={W - M.r} y2={y(0)} stroke="#DDDDDD" strokeWidth="1" />
-      <text transform={`translate(${24}, ${M.t + ph / 2}) rotate(-90)`} fontSize="16" textAnchor="middle" fill="#17191C">
-        <tspan fontStyle="italic">{ylabel}</tspan> (kcal mol<tspan dy="-6" fontSize="11">−1</tspan><tspan dy="6">)</tspan>
-      </text>
-      {/* 連結の点線 */}
-      {pts.slice(1).map((p, k) => {
-        const a = pts[k];
-        if (a.v === null || p.v === null) return null;
-        return <line key={"c" + k} x1={cx(a.i) + bar / 2} y1={y(a.v)} x2={cx(p.i) - bar / 2} y2={y(p.v)}
-          stroke="#8A8A8A" strokeWidth="1.6" strokeDasharray="5 4" />;
-      })}
-      {/* 構造（段の上か下の空いているほう。状態の化学種を「+」でつないで全部） */}
-      {withMol && pts.map((p) => {
-        const sts = res.states[p.i].structures || [];
-        if (!sts.length || p.v === null) return null;
-        const v = p.v;
-        const nl = labels ? splitLabel(p.label).length : 0;
-        const w = Math.min(slot * 0.98, 300 * Math.max(1, Math.min(2, slot / 192)));
-        const aboveTop = M.t - 6, aboveBot = y(v) - 40;
-        const belowTop = nl ? y(v) + 28 + (nl - 1) * 19 + 12 : y(v) + 16, belowBot = M.t + ph + 4;
-        const up = aboveBot - aboveTop >= belowBot - belowTop;
-        const room = up ? aboveBot - aboveTop : belowBot - belowTop;
-        const h = Math.max(60, Math.min(200, room));
-        // 大きさと並べ方は既定の向きで決める（回している間に大きさが変わらないように）
-        const base = sts.map((st) => project(st.atoms as Atom[], undefined, showH));
-        const lay = arrange(base.map((b) => ({ w: b.maxX - b.minX + 0.6, h: b.maxY - b.minY + 0.9 })), w, h);
-        const off = offOf(p.i);
-        const left = cx(p.i) - w / 2 + off.x;
-        const top = (up ? aboveBot - lay.usedH : belowTop) + off.y;
-        return (
-          <g key={"m" + p.i}>
-            {sts.map((st, k) => (
-              <Mol key={st.key + k} pr={project(st.atoms as Atom[], viewOf(p.i, st.key), showH)} sc={lay.sc}
-                cx={left + lay.centers[k].x} cy={top + lay.centers[k].y} interactive={interactive}
-                onDown={startDrag(p.i, st.key)}
-                onReset={() => { onView?.(p.i, st.key, undefined); onOffset?.(p.i, undefined); }} />
-            ))}
-            {lay.plus.map((q, k) => (
-              <text key={"p" + k} x={left + q.x} y={top + q.y + 7} fontSize="20" fontWeight="700" textAnchor="middle" fill="#17191C">+</text>
-            ))}
-          </g>
-        );
-      })}
-      {/* 段 */}
-      {pts.map((p) => {
-        const color = p.ts ? "#C0392B" : "#222222";
-        const lines = labels ? splitLabel(p.label) : [];
-        if (p.v === null) {
-          return (
-            <g key={p.i}>
-              <text x={cx(p.i)} y={M.t + ph / 2} fontSize="13" textAnchor="middle" fill="#8A3E05">値なし</text>
-              {lines.map((l, k) => <text key={k} x={cx(p.i)} y={M.t + ph / 2 + 20 + k * 18} fontSize="14" textAnchor="middle" fill="#17191C">{l}</text>)}
-            </g>
-          );
-        }
-        const v = p.v;
-        return (
-          <g key={p.i}>
-            <line x1={cx(p.i) - bar / 2} y1={y(v)} x2={cx(p.i) + bar / 2} y2={y(v)} stroke={color} strokeWidth="6" />
-            <text x={cx(p.i)} y={y(v) - 14} fontSize="20" fontWeight="700" textAnchor="middle" fill={color}>{fmt(v)}</text>
-            {lines.map((l, k) => (
-              <text key={k} x={cx(p.i)} y={y(v) + 28 + k * 19} fontSize="15" textAnchor="middle" fill="#17191C">{l}</text>
-            ))}
-          </g>
-        );
-      })}
     </svg>
   );
 });

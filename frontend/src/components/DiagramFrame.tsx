@@ -1,16 +1,18 @@
 import { ReactNode, useEffect, useRef, useState } from "react";
 import { DiagramResult } from "../api";
-import { diagramHeight, DIAGRAM_W, diagramWidth, downloadPng, downloadSvg, svgToPng, ViewBox } from "./EnergyDiagram";
+import { diagramHeight, DIAGRAM_W, diagramRows, diagramWidth, downloadPng, downloadSvg, svgToPng, ViewBox } from "./EnergyDiagram";
 import { copyImage, diagramGlb } from "./export3d";
 import { downloadBytes } from "./glb";
 import { View } from "./molview";
 
 /** エネルギー図のまわり：全画面表示と、Word に貼るための書き出し（画像のコピー・SVG・PNG・3D モデル .glb） */
-export default function DiagramFrame({ res, svgRef, fname, views, showH, structs, children }: {
+export default function DiagramFrame({ res, svgRef, fname, views, showH, structs, rows: wantRows, onRows, children }: {
   res: DiagramResult; svgRef: React.RefObject<SVGSVGElement>; fname: string;
   views: (Record<string, View> | undefined)[]; showH: boolean; structs: boolean;
-  /** 図を描く関数。width（横幅）と view（拡大の範囲）を受け取る */
-  children: (o: { width: number; view: ViewBox | null }) => ReactNode;
+  /** 図を上下に分ける数（1 か 2。なければ段の数で決める）と、選び直したとき */
+  rows?: number; onRows: (n: number) => void;
+  /** 図を描く関数。width（横幅）・height（高さ）・view（拡大の範囲）を受け取る */
+  children: (o: { width: number; height: number; rows: number; view: ViewBox | null }) => ReactNode;
 }) {
   const box = useRef<HTMLDivElement>(null);
   const body = useRef<HTMLDivElement>(null);
@@ -18,15 +20,18 @@ export default function DiagramFrame({ res, svgRef, fname, views, showH, structs
   const [full, setFull] = useState<false | "api" | "css">(false);
   const [msg, setMsg] = useState<{ text: string; err?: boolean } | null>(null);
   // 全画面での図の横幅（画面の縦横比に合わせる）と拡大（倍率と中心。図の単位）
-  const H = diagramHeight(res, structs);
+  const rows = diagramRows(res, wantRows);
+  const baseH = diagramHeight(res, structs, rows);
   const [bodySize, setBodySize] = useState<{ w: number; h: number } | null>(null);
   const [zoom, setZoom] = useState<{ s: number; cx: number; cy: number }>({ s: 1, cx: 0, cy: 0 });
-  const baseW = diagramWidth(res);
+  const baseW = diagramWidth(res, rows);
   const width = full && bodySize && bodySize.h > 0
-    ? Math.max(baseW, Math.min(DIAGRAM_W * 3, Math.round((H * bodySize.w) / bodySize.h)))
+    ? Math.max(baseW, Math.min(DIAGRAM_W * 3, Math.round((baseH * bodySize.w) / bodySize.h)))
     : baseW;
+  // 段が多くて横長になる図は、画面の縦が余らないように高さを伸ばす
+  const H = full && bodySize && bodySize.w > 0 ? Math.max(baseH, Math.floor((width * bodySize.h) / bodySize.w)) : baseH;
   // 段が多い図は、縮めずに横スクロールで見せる（全画面では全体を収める）
-  const wide = !full && baseW > DIAGRAM_W ? (baseW / DIAGRAM_W) * 100 : null;
+  const wide = !full && rows === 1 && baseW > DIAGRAM_W ? (baseW / DIAGRAM_W) * 100 : null;
   const clampView = (s: number, cx: number, cy: number): ViewBox | null => {
     if (s <= 1.0001) return null;
     const w = width / s, h = H / s;
@@ -159,6 +164,12 @@ export default function DiagramFrame({ res, svgRef, fname, views, showH, structs
         <button type="button" onClick={toggleFull} title={full ? "元の大きさに戻す（Esc）" : "図を画面いっぱいに表示します（Esc で戻る）"}>
           {full ? "全画面を終了（Esc）" : "⛶ 全画面"}
         </button>
+        {res.states.length >= 5 && (
+          <span className="seg" role="group" aria-label="図の分け方">
+            <button type="button" className={rows === 1 ? "on" : ""} aria-pressed={rows === 1} onClick={() => onRows(1)} title="図を分けずに横へ並べます">1 段</button>
+            <button type="button" className={rows === 2 ? "on" : ""} aria-pressed={rows === 2} onClick={() => onRows(2)} title="図を上下 2 つに分けます。下は上の最後の段から続きます">上下 2 段</button>
+          </span>
+        )}
         <span className="ediag-sep" aria-hidden="true" />
         <span className="muted small">Word に貼る：</span>
         <button type="button" onClick={copy} title="図を高解像度の画像（PNG）としてコピーします。Word・PowerPoint で Ctrl+V">画像をコピー</button>
@@ -184,13 +195,13 @@ export default function DiagramFrame({ res, svgRef, fname, views, showH, structs
             <span className="muted small">ホイールで拡大・縮小、拡大中は背景をドラッグで移動</span>
           </>
         )}
-        {wide && <span className="muted small">段が多いので、横にスクロールして見られます</span>}
+        {wide && <span className="muted small">横にスクロールして見られます</span>}
         {msg && <span className={`ediag-msg small ${msg.err ? "err" : ""}`} role="status">{msg.text}</span>}
       </div>
       <div className={`ediag-body ${full && zoom.s > 1 ? "pannable" : ""} ${wide ? "ediag-scroll" : ""} ${pan.current ? "panning" : ""}`} ref={body}
         onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}
         onDoubleClick={(e) => { if (full && !e.defaultPrevented && (e.target as Element).closest("g[style]") === null) setZoom({ s: 1, cx: width / 2, cy: H / 2 }); }}>
-        {wide ? <div style={{ width: `${wide}%` }}>{children({ width, view })}</div> : children({ width, view })}
+        {wide ? <div style={{ width: `${wide}%` }}>{children({ width, height: H, rows, view })}</div> : children({ width, height: H, rows, view })}
       </div>
     </div>
   );
