@@ -103,10 +103,22 @@ def std_state_corr(t: float = 298.15) -> float:
 
 # これより小さい虚振動（cm⁻¹）は、やわらかい部分（メチル・アリールの回転など）の数値の揺れとして数えない
 SMALL_IMAG = 50.0
+# TS を探す計算ではない最適化（opt だけで ts の指定がない）では、もう少し大きい虚振動まで揺れとみなす。
+# 安定構造に向かって最適化して残った数十 cm⁻¹ の虚振動で、中間体が TS に数えられるのを防ぐ
+SMALL_IMAG_OPT = 100.0
+
+
+def imag_limit(r) -> float:
+    """この計算で「数値の揺れ」とみなす虚振動の上限（cm⁻¹）"""
+    try:
+        jt = json.loads(r["job_types"] or "[]")
+    except ValueError:
+        jt = []
+    return SMALL_IMAG_OPT if "opt" in jt and "ts" not in jt else SMALL_IMAG
 
 
 def count_imag(conn, rows) -> None:
-    """虚振動の本数を、SMALL_IMAG より小さいものを除いて数え直す（n_imag を置き換え、元の値は n_imag_all に残す）。"""
+    """虚振動の本数を、小さいもの（imag_limit 未満）を除いて数え直す（n_imag を置き換え、元の値は n_imag_all に残す）。"""
     imag: dict[int, list[float]] = {}
     try:
         for cid, f in conn.execute("SELECT calc_id, freq FROM frequencies WHERE freq < 0"):
@@ -118,8 +130,9 @@ def count_imag(conn, rows) -> None:
         r["small_imag"] = []
         fs = imag.get(r["id"])
         if r["n_imag"] and fs:
-            r["small_imag"] = sorted(f for f in fs if abs(f) < SMALL_IMAG)
-            r["n_imag"] = sum(1 for f in fs if abs(f) >= SMALL_IMAG)
+            lim = imag_limit(r)
+            r["small_imag"] = sorted(f for f in fs if abs(f) < lim)
+            r["n_imag"] = sum(1 for f in fs if abs(f) >= lim)
 
 
 def _calc_rows(conn, keys) -> dict:
@@ -417,7 +430,7 @@ def checks(conn, states, rows: dict, qty: str, notes: list[str]) -> list[dict]:
     small = sorted({f"{r['display_name']}（{', '.join(f'{f:.0f}' for f in r['small_imag'])} cm⁻¹）"
                     for s in states for it in s["items"] if (r := rows.get(it["key"])) is not None and r.get("small_imag")})
     if small:
-        add(True, "小さい虚振動", f"{SMALL_IMAG:.0f} cm⁻¹ 未満は数えていない：" + "、".join(small))
+        add(True, "小さい虚振動", f"{SMALL_IMAG:.0f} cm⁻¹ 未満（TS を探す計算でない最適化では {SMALL_IMAG_OPT:.0f} cm⁻¹ 未満）は数えていない：" + "、".join(small))
     if bad_imag:
         add(False, "虚振動", "2 本以上ある：" + "、".join(bad_imag))
     elif nofreq and qty != "E":
