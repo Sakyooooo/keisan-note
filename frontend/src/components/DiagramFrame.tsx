@@ -1,6 +1,7 @@
 import { ReactNode, useEffect, useRef, useState } from "react";
 import { DiagramResult } from "../api";
 import { diagramHeight, DIAGRAM_W, diagramRows, diagramWidth, downloadPng, downloadSvg, svgToPng, ViewBox } from "./EnergyDiagram";
+import { diagramDocx } from "./docx3d";
 import { copyImage, diagramGlb } from "./export3d";
 import { downloadBytes } from "./glb";
 import { View } from "./molview";
@@ -147,6 +148,19 @@ export default function DiagramFrame({ res, svgRef, fname, views, showH, structs
   };
 
   const hasMol = structs && res.states.some((s) => s.structures && s.structures.length);
+  const [busy, setBusy] = useState(false);
+  const docx = async () => {
+    const svg = svgRef.current;
+    if (!svg) return;
+    setBusy(true);
+    try {
+      downloadBytes(await diagramDocx(svg, res, views, showH), `${fname}_3D.docx`,
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+      setMsg({ text: "Word ファイルを保存しました。開いて Ctrl+A → Ctrl+C でコピーし、貼りたい文書で Ctrl+V" });
+    } catch (e) {
+      setMsg({ text: `Word ファイルを作れませんでした：${String((e as Error).message || e)}`, err: true });
+    } finally { setBusy(false); }
+  };
   const glb = (which: number | null) => {
     try {
       const bytes = diagramGlb(res, views, showH, which);
@@ -176,6 +190,11 @@ export default function DiagramFrame({ res, svgRef, fname, views, showH, structs
         <button type="button" onClick={() => svgRef.current && downloadSvg(svgRef.current, fname)}
           title="拡大しても荒れない図（SVG）を保存します。Word の「挿入 → 画像」で入れられます">SVG</button>
         <button type="button" onClick={() => svgRef.current && downloadPng(svgRef.current, fname)} title="画像（PNG）を保存します">PNG</button>
+        {hasMol && (
+          <button type="button" onClick={docx} disabled={busy} title="エネルギー図を Word ファイルにします。構造は 1 つずつ 3D モデルなので、Word の中でマウスで回せます。開いて全部を選んでコピーすれば、ほかの文書にも貼れます">
+            {busy ? "作成中…" : "構造を回せる図 (.docx)"}
+          </button>
+        )}
         {hasMol && (
           <select value="" onChange={(e) => { const v = e.target.value; e.target.value = ""; if (v) glb(v === "all" ? null : Number(v)); }}
             aria-label="構造を 3D モデル（.glb）で保存" title="各段の構造を、図と同じ向きで 3D モデル（.glb）にします。Word の「挿入 → 3D モデル」で、文書の中でマウスで回せます">

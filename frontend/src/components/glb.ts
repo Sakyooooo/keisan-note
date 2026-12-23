@@ -167,13 +167,15 @@ const BOND_R = 0.1;
 const H_BOND = "#B8B8B8";
 const WEAK = "#9AA3AD";
 
-/** 球棒モデル（投影済みの座標）を足す。shift は glTF 座標でのずらし */
-export function addMolecule(sc: Scene, pr: Projected, shift: number[] = [0, 0, 0]) {
+/** 球棒モデル（投影済みの座標）を足す。shift は glTF 座標でのずらし。light は面の数を減らして軽くする
+ *  （たくさんの構造を 1 つの文書に入れるとき） */
+export function addMolecule(sc: Scene, pr: Projected, shift: number[] = [0, 0, 0], light = false) {
   const P = pr.pts.map((p) => {
     const g = toGl(p.x, p.y, p.z);
     return [g[0] + shift[0], g[1] + shift[1], g[2] + shift[2]];
   });
-  pr.pts.forEach((p, k) => sc.sphere(P[k], atomRadius(p.el), atomColor(p.el), p.el));
+  const [seg, ring, cyl] = light ? [12, 8, 8] : [18, 12, 12];
+  pr.pts.forEach((p, k) => sc.sphere(P[k], atomRadius(p.el), atomColor(p.el), p.el, seg, ring));
   for (const [i, j, weak] of pr.bonds) {
     const a = P[i], b = P[j];
     if (weak) {
@@ -188,8 +190,8 @@ export function addMolecule(sc: Scene, pr: Projected, shift: number[] = [0, 0, 0
     }
     const mid = [0, 1, 2].map((c) => (a[c] + b[c]) / 2);
     const ea = pr.pts[i].el, eb = pr.pts[j].el;
-    sc.cylinder(a, mid, BOND_R, ea === "H" ? H_BOND : atomColor(ea), ea === "H" ? "bond H" : ea);
-    sc.cylinder(mid, b, BOND_R, eb === "H" ? H_BOND : atomColor(eb), eb === "H" ? "bond H" : eb);
+    sc.cylinder(a, mid, BOND_R, ea === "H" ? H_BOND : atomColor(ea), ea === "H" ? "bond H" : ea, cyl);
+    sc.cylinder(mid, b, BOND_R, eb === "H" ? H_BOND : atomColor(eb), eb === "H" ? "bond H" : eb, cyl);
   }
 }
 

@@ -1,0 +1,204 @@
+// エネルギー図を、構造が回せる 3D モデルのままの Word 文書（.docx）にする。
+// ブラウザのクリップボードには画像と文字しか入れられず、3D モデルをじかに Word へ貼れない。そこで、図の線・数値・名前は
+// 1 枚の画像、構造は 1 つずつ Word の 3D モデル（am3d:model3d）として重ねた文書を作る。開いて全部を選んでコピーすれば、
+// ほかの Word 文書に回せる状態のまま貼れる。
+import { DiagramResult } from "../api";
+import { fullSvg, svgTextToPng } from "./EnergyDiagram";
+import { addMolecule, Scene } from "./glb";
+import { Atom, atomRadius, project, View } from "./molview";
+
+type MolViews = Record<string, View>;
+
+const EMU_CM = 360000;
+const PAGE = { w: 29.7, h: 21, m: 1.2 }; // A4 横（cm）
+const UNIT = 36000000; // Office の 3D モデルの長さの単位（1 m）
+const FOV = 45; // 視野角（度）
+const PAD = 1.06; // 遠近で手前の原子が少し大きく見える分の余白
+
+const enc = (s: string) => new TextEncoder().encode(s);
+const xml = (s: string) => '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' + s;
+const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
+// ---------------------------------------------------------------- zip
+
+let crcTable: Uint32Array | null = null;
+function crc32(b: Uint8Array) {
+  if (!crcTable) {
+    crcTable = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) {
+      let c = n;
+      for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+      crcTable[n] = c >>> 0;
+    }
+  }
+  let c = 0xffffffff;
+  for (let k = 0; k < b.length; k++) c = crcTable[(c ^ b[k]) & 255] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+async function deflate(b: Uint8Array): Promise<Uint8Array | null> {
+  try {
+    const s = new Blob([b]).stream().pipeThrough(new CompressionStream("deflate-raw"));
+    return new Uint8Array(await new Response(s).arrayBuffer());
+  } catch {
+    return null; // 古いブラウザ：圧縮しないで入れる
+  }
+}
+
+async function zip(files: [string, Uint8Array][]): Promise<Uint8Array> {
+  const out: Uint8Array[] = [], central: Uint8Array[] = [];
+  let off = 0;
+  for (const [name, data] of files) {
+    const nm = enc(name), crc = crc32(data);
+    const packed = name.endsWith(".png") ? null : await deflate(data);
+    const body = packed && packed.length < data.length ? packed : data;
+    const head = (sig: number, extra: number) => {
+      const h = new Uint8Array(extra + nm.length), d = new DataView(h.buffer);
+      let o = 0;
+      const u16 = (v: number) => { d.setUint16(o, v, true); o += 2; };
+      const u32 = (v: number) => { d.setUint32(o, v, true); o += 4; };
+      u32(sig);
+      if (sig === 0x02014b50) u16(20);
+      u16(20); u16(0); u16(body === data ? 0 : 8); u16(0); u16(0x21);
+      u32(crc); u32(body.length); u32(data.length); u16(nm.length); u16(0);
+      if (sig === 0x02014b50) { u16(0); u16(0); u16(0); u32(0); u32(off); }
+      h.set(nm, extra);
+      return h;
+    };
+    const local = head(0x04034b50, 30);
+    central.push(head(0x02014b50, 46));
+    out.push(local, body);
+    off += local.length + body.length;
+  }
+  const clen = central.reduce((a, c) => a + c.length, 0);
+  const end = new Uint8Array(22), d = new DataView(end.buffer);
+  d.setUint32(0, 0x06054b50, true);
+  d.setUint16(8, files.length, true);
+  d.setUint16(10, files.length, true);
+  d.setUint32(12, clen, true);
+  d.setUint32(16, off, true);
+  const all = [...out, ...central, end];
+  const res = new Uint8Array(all.reduce((a, c) => a + c.length, 0));
+  let o = 0;
+  for (const p of all) { res.set(p, o); o += p.length; }
+  return res;
+}
+
+// ---------------------------------------------------------------- 図の部品
+
+type Part = { x: number; y: number; w: number; h: number; png: Uint8Array; glb: Uint8Array; name: string; cam: number; viewport: number; mpu: number };
+
+const bytesOf = async (b: Blob) => new Uint8Array(await b.arrayBuffer());
+
+/** 図の中の構造 1 つぶん。el は EnergyDiagram の data-mol が付いた <g> */
+async function molPart(el: Element, res: DiagramResult, views: (MolViews | undefined)[], showH: boolean, emu: number): Promise<Part | null> {
+  const [i, k] = el.getAttribute("data-mol")!.split(" ").map(Number);
+  const [cx, cy, sc] = el.getAttribute("data-at")!.split(" ").map(Number);
+  const st = res.states[i]?.structures?.[k];
+  if (!st) return null;
+  const pr = project(st.atoms as Atom[], views[i]?.[st.key], showH);
+  if (!pr.pts.length) return null;
+  const minZ = Math.min(...pr.pts.map((p) => p.z - atomRadius(p.el))), maxZ = Math.max(...pr.pts.map((p) => p.z + atomRadius(p.el)));
+  const w = pr.maxX - pr.minX, h = pr.maxY - pr.minY, d = maxZ - minZ;
+  // 3D モデル：中心を原点に置き、いちばん長い辺を 1 m として扱う
+  const scene = new Scene();
+  addMolecule(scene, pr, [-(pr.minX + pr.maxX) / 2, (pr.minY + pr.maxY) / 2, (minZ + maxZ) / 2], true);
+  const size = Math.max(w, h, d);
+  const half = (FOV / 2) * (Math.PI / 180);
+  const cam = Math.hypot(w, h, d) / 2 / size / Math.sin(half);
+  // 動かす前に見せる画像：3D にしたときと同じ見え方にするため、背景の白と元素記号は入れない
+  const pw = w * sc * PAD, ph = h * sc * PAD;
+  const only = el.cloneNode(true) as Element;
+  only.querySelectorAll("rect, text").forEach((x) => x.remove());
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${pw}" height="${ph}" viewBox="${cx - pw / 2} ${cy - ph / 2} ${pw} ${ph}">`
+    + new XMLSerializer().serializeToString(only) + "</svg>";
+  return {
+    x: cx - pw / 2, y: cy - ph / 2, w: pw, h: ph, name: st.name, glb: scene.toGlb(),
+    png: await bytesOf(await svgTextToPng(svg, pw, ph, 4, null)),
+    cam: Math.round(cam * UNIT), mpu: Math.round(1e6 / size),
+    viewport: Math.round(size * sc * emu * 2 * cam * Math.tan(half)),
+  };
+}
+
+const NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
+  + 'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
+  + 'xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" '
+  + 'xmlns:am3d="http://schemas.microsoft.com/office/drawing/2017/model3d"';
+
+function anchor(o: { x: number; y: number; w: number; h: number; id: number; name: string; z: number; back?: boolean }, graphic: string) {
+  return `<w:drawing><wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="${o.z}" behindDoc="${o.back ? 1 : 0}" locked="0" layoutInCell="1" allowOverlap="1">`
+    + `<wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="column"><wp:posOffset>${o.x}</wp:posOffset></wp:positionH>`
+    + `<wp:positionV relativeFrom="paragraph"><wp:posOffset>${o.y}</wp:posOffset></wp:positionV>`
+    + `<wp:extent cx="${o.w}" cy="${o.h}"/><wp:effectExtent l="0" t="0" r="0" b="0"/>${o.back ? "<wp:wrapTopAndBottom/>" : "<wp:wrapNone/>"}`
+    + `<wp:docPr id="${o.id}" name="${esc(o.name)}"/><wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect="1"/></wp:cNvGraphicFramePr>`
+    + `<a:graphic>${graphic}</a:graphic></wp:anchor></w:drawing>`;
+}
+
+const xfrm = (w: number, h: number) => `<a:xfrm><a:off x="0" y="0"/><a:ext cx="${w}" cy="${h}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom>`;
+
+function picture(rid: string, id: number, name: string, w: number, h: number) {
+  return `<a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="${id}" name="${esc(name)}"/><pic:cNvPicPr/></pic:nvPicPr>`
+    + `<pic:blipFill><a:blip r:embed="${rid}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr>${xfrm(w, h)}</pic:spPr></pic:pic></a:graphicData>`;
+}
+
+function light(rgb: [number, number, number], n: number, p: [number, number, number]) {
+  return `<am3d:ptLight rad="0"><am3d:clr><a:scrgbClr r="${rgb[0]}" g="${rgb[1]}" b="${rgb[2]}"/></am3d:clr><am3d:intensity n="${n}" d="1000000"/>`
+    + `<am3d:pos x="${p[0]}" y="${p[1]}" z="${p[2]}"/></am3d:ptLight>`;
+}
+
+function model(p: Part, glb: string, png: string, w: number, h: number) {
+  const one = 'n="1000000" d="1000000"';
+  return `<a:graphicData uri="http://schemas.microsoft.com/office/drawing/2017/model3d"><am3d:model3d r:embed="${glb}"><am3d:spPr>${xfrm(w, h)}</am3d:spPr>`
+    + `<am3d:camera><am3d:pos x="0" y="0" z="${p.cam}"/><am3d:up dx="0" dy="${UNIT}" dz="0"/><am3d:lookAt x="0" y="0" z="0"/><am3d:perspective fov="${FOV * 60000}"/></am3d:camera>`
+    + `<am3d:trans><am3d:meterPerModelUnit n="${p.mpu}" d="1000000"/><am3d:preTrans dx="0" dy="0" dz="0"/><am3d:scale><am3d:sx ${one}/><am3d:sy ${one}/><am3d:sz ${one}/></am3d:scale>`
+    + `<am3d:rot/><am3d:postTrans dx="0" dy="0" dz="0"/></am3d:trans>`
+    + `<am3d:raster rName="Office3DRenderer" rVer="16.0.8326"><am3d:blip r:embed="${png}"/></am3d:raster><am3d:objViewport viewportSz="${p.viewport}"/>`
+    + `<am3d:ambientLight><am3d:clr><a:scrgbClr r="50000" g="50000" b="50000"/></am3d:clr><am3d:illuminance n="500000" d="1000000"/></am3d:ambientLight>`
+    + light([100000, 75000, 50000], 9765625, [21959998, 70920001, 16344003])
+    + light([40000, 60000, 95000], 12250000, [-37964106, 51130435, 57631972])
+    + light([86837, 72700, 100000], 3125000, [-37739122, 58056624, -34769649])
+    + "</am3d:model3d></a:graphicData>";
+}
+
+/** 図全体を .docx にする */
+export async function diagramDocx(svg: SVGSVGElement, res: DiagramResult, views: (MolViews | undefined)[], showH: boolean): Promise<Uint8Array> {
+  const { el, w, h } = fullSvg(svg);
+  const maxW = (PAGE.w - 2 * PAGE.m) * EMU_CM, maxH = (PAGE.h - 2 * PAGE.m - 0.8) * EMU_CM;
+  const emu = Math.min(maxW / w, maxH / h); // 図の 1 単位の長さ
+  const E = (v: number) => Math.round(v * emu);
+  const parts: Part[] = [];
+  for (const g of Array.from(el.querySelectorAll("[data-mol]"))) {
+    const p = await molPart(g, res, views, showH, emu);
+    if (!p) continue;
+    parts.push(p);
+    // 下の画像には、線を隠す白い背景だけを残す
+    Array.from(g.children).forEach((c) => { if (c.tagName.toLowerCase() !== "rect") c.remove(); });
+  }
+  const back = await bytesOf(await svgTextToPng(new XMLSerializer().serializeToString(el), w, h, 3, "#fff"));
+  const R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+  const rels = [`<Relationship Id="rId1" Type="${R}/image" Target="media/image0.png"/>`];
+  const files: [string, Uint8Array][] = [["word/media/image0.png", back]];
+  let runs = `<w:r>${anchor({ x: 0, y: 0, w: E(w), h: E(h), id: 1, name: "エネルギー図", z: 1000, back: true }, picture("rId1", 1, "エネルギー図", E(w), E(h)))}</w:r>`;
+  parts.forEach((p, n) => {
+    const k = n + 1, png = `rIdP${k}`, glb = `rIdM${k}`;
+    rels.push(`<Relationship Id="${png}" Type="${R}/image" Target="media/image${k}.png"/>`,
+      `<Relationship Id="${glb}" Type="http://schemas.microsoft.com/office/2017/06/relationships/model3d" Target="media/model3d${k}.glb"/>`);
+    files.push([`word/media/image${k}.png`, p.png], [`word/media/model3d${k}.glb`, p.glb]);
+    const at = { x: E(p.x), y: E(p.y), w: E(p.w), h: E(p.h), id: k + 1, name: `3D ${p.name}`, z: 2000 + k };
+    runs += `<w:r><mc:AlternateContent><mc:Choice Requires="am3d">${anchor(at, model(p, glb, png, at.w, at.h))}</mc:Choice>`
+      + `<mc:Fallback>${anchor(at, picture(png, at.id, at.name, at.w, at.h))}</mc:Fallback></mc:AlternateContent></w:r>`;
+  });
+  const tw = (cm: number) => Math.round((cm / 2.54) * 1440);
+  const doc = `<w:document ${NS}><w:body><w:p>${runs}</w:p><w:sectPr><w:pgSz w:w="${tw(PAGE.w)}" w:h="${tw(PAGE.h)}" w:orient="landscape"/>`
+    + `<w:pgMar w:top="${tw(PAGE.m)}" w:right="${tw(PAGE.m)}" w:bottom="${tw(PAGE.m)}" w:left="${tw(PAGE.m)}" w:header="0" w:footer="0" w:gutter="0"/></w:sectPr></w:body></w:document>`;
+  const RELS = "http://schemas.openxmlformats.org/package/2006/relationships";
+  return zip([
+    ["[Content_Types].xml", enc(xml('<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+      + '<Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Default Extension="glb" ContentType="model/gltf.binary"/>'
+      + '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>'))],
+    ["_rels/.rels", enc(xml(`<Relationships xmlns="${RELS}"><Relationship Id="rId1" Type="${R}/officeDocument" Target="word/document.xml"/></Relationships>`))],
+    ["word/document.xml", enc(xml(doc))],
+    ["word/_rels/document.xml.rels", enc(xml(`<Relationships xmlns="${RELS}">${rels.join("")}</Relationships>`))],
+    ...files,
+  ]);
+}
