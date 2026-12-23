@@ -1,7 +1,8 @@
 import { ReactNode, useEffect, useRef, useState } from "react";
 import { DiagramResult } from "../api";
+import { IS_WEB } from "../web/host";
 import { diagramHeight, DIAGRAM_W, diagramRows, diagramWidth, downloadPng, downloadSvg, svgToPng, ViewBox } from "./EnergyDiagram";
-import { diagramDocx } from "./docx3d";
+import { diagramDocx, DOCX_TYPE } from "./docx3d";
 import { copyImage, diagramGlb } from "./export3d";
 import { downloadBytes } from "./glb";
 import { View } from "./molview";
@@ -19,7 +20,7 @@ export default function DiagramFrame({ res, svgRef, fname, views, showH, structs
   const body = useRef<HTMLDivElement>(null);
   // full：ブラウザの全画面（Fullscreen API）。使えないときは画面いっぱいの重ね表示（"css"）
   const [full, setFull] = useState<false | "api" | "css">(false);
-  const [msg, setMsg] = useState<{ text: string; err?: boolean } | null>(null);
+  const [msg, setMsg] = useState<{ text: string; err?: boolean; long?: boolean } | null>(null);
   // 全画面での図の横幅（画面の縦横比に合わせる）と拡大（倍率と中心。図の単位）
   const rows = diagramRows(res, wantRows);
   const baseH = diagramHeight(res, structs, rows);
@@ -125,7 +126,7 @@ export default function DiagramFrame({ res, svgRef, fname, views, showH, structs
   }, [full]);
   useEffect(() => {
     if (!msg) return;
-    const t = setTimeout(() => setMsg(null), msg.err ? 8000 : 3000);
+    const t = setTimeout(() => setMsg(null), msg.err || msg.long ? 10000 : 3000);
     return () => clearTimeout(t);
   }, [msg]);
 
@@ -148,15 +149,34 @@ export default function DiagramFrame({ res, svgRef, fname, views, showH, structs
   };
 
   const hasMol = structs && res.states.some((s) => s.structures && s.structures.length);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<false | "copy" | "save">(false);
+  // パソコン版（Windows）では、Word に頼んで「コピーした状態」にできる
+  const [wordCopy, setWordCopy] = useState(false);
+  useEffect(() => {
+    if (IS_WEB) return;
+    fetch("/api/word").then((r) => (r.ok ? r.json() : null)).then((j) => setWordCopy(!!j?.available)).catch(() => {});
+  }, []);
+  const copy3d = async () => {
+    const svg = svgRef.current;
+    if (!svg) return;
+    setBusy("copy");
+    try {
+      const bytes = await diagramDocx(svg, res, views, showH);
+      const r = await fetch("/api/word/copy", { method: "POST", headers: { "Content-Type": DOCX_TYPE }, body: bytes });
+      const j = await r.json().catch(() => null);
+      if (!r.ok) throw new Error(j?.detail || `エラー ${r.status}`);
+      setMsg({ text: j.word === "started" ? "コピーしました。いま開いた Word で Ctrl+V を押すと貼れます" : "コピーしました。貼りたい Word の文書で Ctrl+V を押してください", long: true });
+    } catch (e) {
+      setMsg({ text: `コピーできませんでした：${String((e as Error).message || e)}`, err: true });
+    } finally { setBusy(false); }
+  };
   const docx = async () => {
     const svg = svgRef.current;
     if (!svg) return;
-    setBusy(true);
+    setBusy("save");
     try {
-      downloadBytes(await diagramDocx(svg, res, views, showH), `${fname}_3D.docx`,
-        "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
-      setMsg({ text: "Word ファイルを保存しました。開いて Ctrl+A → Ctrl+C でコピーし、貼りたい文書で Ctrl+V" });
+      downloadBytes(await diagramDocx(svg, res, views, showH), `${fname}_3D.docx`, DOCX_TYPE);
+      setMsg({ text: "Word ファイルを保存しました。開いて Ctrl+A → Ctrl+C でコピーし、貼りたい文書で Ctrl+V", long: true });
     } catch (e) {
       setMsg({ text: `Word ファイルを作れませんでした：${String((e as Error).message || e)}`, err: true });
     } finally { setBusy(false); }
@@ -190,9 +210,14 @@ export default function DiagramFrame({ res, svgRef, fname, views, showH, structs
         <button type="button" onClick={() => svgRef.current && downloadSvg(svgRef.current, fname)}
           title="拡大しても荒れない図（SVG）を保存します。Word の「挿入 → 画像」で入れられます">SVG</button>
         <button type="button" onClick={() => svgRef.current && downloadPng(svgRef.current, fname)} title="画像（PNG）を保存します">PNG</button>
+        {hasMol && wordCopy && (
+          <button type="button" onClick={copy3d} disabled={!!busy} title="構造をマウスで回せる 3D モデルのまま、エネルギー図をコピーします。貼りたい Word の文書で Ctrl+V を押すだけです（コピーには Word を使います）">
+            {busy === "copy" ? "コピー中…" : "回せる図をコピー"}
+          </button>
+        )}
         {hasMol && (
-          <button type="button" onClick={docx} disabled={busy} title="エネルギー図を Word ファイルにします。構造は 1 つずつ 3D モデルなので、Word の中でマウスで回せます。開いて全部を選んでコピーすれば、ほかの文書にも貼れます">
-            {busy ? "作成中…" : "構造を回せる図 (.docx)"}
+          <button type="button" onClick={docx} disabled={!!busy} title="エネルギー図を Word ファイルにします。構造は 1 つずつ 3D モデルなので、Word の中でマウスで回せます。開いて全部を選んでコピーすれば、ほかの文書にも貼れます">
+            {busy === "save" ? "作成中…" : "構造を回せる図 (.docx)"}
           </button>
         )}
         {hasMol && (

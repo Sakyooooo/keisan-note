@@ -7,6 +7,8 @@ import { fullSvg, svgTextToPng } from "./EnergyDiagram";
 import { addMolecule, Scene } from "./glb";
 import { Atom, atomRadius, project, View } from "./molview";
 
+export const DOCX_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+
 type MolViews = Record<string, View>;
 
 const EMU_CM = 360000;

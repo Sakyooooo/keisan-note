@@ -9,8 +9,10 @@ from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response
+from starlette.concurrency import run_in_threadpool
 from fastapi.staticfiles import StaticFiles
 
+from . import word
 from .api_core import ApiError, Text, build_routes
 from .model.db import connect
 from .scan import scan
@@ -74,6 +76,29 @@ def create_app(root: str | Path, db_path: str | Path | None = None, initial_scan
                 data = fh.read(b - a)
             return Response(data, media_type="application/octet-stream")
         return FileResponse(p, media_type="text/plain", filename=f["name"])
+
+    def word_ok(request: Request) -> bool:
+        return word.allowed(request.client.host if request.client else None, request.headers.get("host"), request.headers.get("origin"))
+
+    @app.get("/api/word")
+    def word_available(request: Request):
+        """このパソコンの Word にコピーさせられるか（Windows のローカル版を、同じパソコンで開いているとき）"""
+        return {"available": word.available() and word_ok(request)}
+
+    @app.post("/api/word/copy")
+    async def word_copy(request: Request):
+        """送られた .docx を Word に開かせて、全体をコピーした状態にする"""
+        if not word.available() or not word_ok(request):
+            raise HTTPException(403, "この操作は、計算ノートを動かしている Windows のパソコンでだけ使えます")
+        if request.headers.get("content-type") != word.DOCX_TYPE:
+            raise HTTPException(415, "Word ファイルを送ってください")
+        if int(request.headers.get("content-length") or 0) > word.MAX_BYTES:
+            raise HTTPException(413, "図が大きすぎます")
+        data = await request.body()
+        try:
+            return {"word": await run_in_threadpool(word.copy_with_word, data)}
+        except word.WordError as e:
+            raise HTTPException(500, str(e))
 
     @app.api_route("/api/{path:path}", methods=["GET", "POST", "PUT", "DELETE"])
     async def api(path: str, request: Request):
