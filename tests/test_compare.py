@@ -108,10 +108,27 @@ def test_spin_pairs_match_by_structure(conn):
     got = {(p["low"]["name"], p["high"]["name"]): p for p in compare.spin_pairs(conn)}
     assert set(got) == {("s_iso1", "t_iso1"), ("s_iso2", "t_iso2")}
     assert abs(got["s_iso1", "t_iso1"]["delta"] - 0.02 * KCAL) < 1e-6 and not got["s_iso1", "t_iso1"]["differs"]
+    # TS は、三重項の安定構造に形が近くて新しくても、相手にしない
+    add(conn, "s_ts", [*iso1[:-1], (*iso1[-1][:3], iso1[-1][3] + 0.01)], None, ts=True, e_scf=-99.90, sort_time=20)
+    assert {(p["low"]["name"], p["high"]["name"]) for p in compare.spin_pairs(conn)} == set(got)
     # 同じ構造の一重項がなければ、いちばん近いものと組にして「つながり方が違う」と印をつける
     conn.execute("DELETE FROM calculations WHERE name='s_iso2'")
     p = [p for p in compare.spin_pairs(conn) if p["low"]["name"] == "s_iso1"]
     assert len(p) == 1 and p[0]["high"]["name"] == "t_iso1"
+
+
+def test_spin_pair_uses_the_latest_recalculation(conn):
+    """同じ分子を計算し直したものが並んでいれば、三重項に構造がわずかに近い古いほうではなく、新しいほうを使うこと。"""
+    mol = _mol("NMe", "PH3", "PH3")
+    moved = lambda d: [(e, x, y + (d if e == "P" else 0.0), z) for e, x, y, z in mol]
+    add(conn, "t", mol, None, e_scf=-99.98, multiplicity=3, sort_time=1)
+    add(conn, "s", moved(0.02), None, e_scf=-100.00, status="error", sort_time=2)
+    add(conn, "s2", moved(0.4), None, e_scf=-100.01, status="error", sort_time=3)
+    add(conn, "s_other", moved(2.0), None, e_scf=-99.00, status="error", sort_time=4)  # 形の大きく違うものは、新しくても使わない
+    pair = lambda: [(p["low"]["name"], round(p["delta"] / KCAL, 6), p["differs"]) for p in compare.spin_pairs(conn)]
+    assert pair() == [("s2", 0.03, False)]
+    conn.execute("UPDATE calculations SET status='normal' WHERE name='s'")  # 正常終了したものがあれば、そちらを先に使う
+    assert pair() == [("s", 0.02, False)]
 
 
 # ---- 図の保存 ----

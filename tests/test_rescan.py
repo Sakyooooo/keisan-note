@@ -246,6 +246,34 @@ def test_log_conditions_win_over_edited_com(folder):
     assert row(conn, "same")["detail"]["input_note"] is None
 
 
+def test_conditions_of_a_log_without_values(folder):
+    """入力の誤りで止まって値のない log では、直したあとの .com の条件を出して、log が古い入力のものだと知らせること。"""
+    root, conn, put = folder
+    dash = " " + "-" * 70 + "\n"
+    put("a/x.com", com("#p m06l/6-31g(d) opt scrf=(cpcm,solvent=benzene)", charge=1, mult=2))
+    put("a/x.log", f" Entering Gaussian System, Link 0=g16\n{dash} #p opt [[1.0 2.0] solvent=benzene\n{dash}"
+        " QPErr --- A syntax error was detected in the input line.\n"
+        " Error termination via Lnk1e in /g16/l1.exe at Mon Dec  1 10:00:00 2025.\n")
+    scan(conn, root)
+    r = row(conn, "x")
+    assert (r["status"], r["method"], r["solvent"], r["charge"], r["multiplicity"]) == ("error", "m06l", "benzene", 1, 2)
+    assert "値が出る前に止まった" in r["detail"]["input_note"]
+
+
+def test_note_when_the_log_lacks_later_jobs(folder):
+    """--Link1-- でつないだ入力のうち、log に最初の計算しかなければ知らせること。"""
+    root, conn, put = folder
+    two = com("#p b3lyp/6-31g(d) opt=modredundant") + "--Link1--\n" + com("#p b3lyp/6-31g(d) opt=ts freq geom=check", atoms=False)
+    first, second = log("#p b3lyp/6-31g(d) opt=modredundant"), log("#p b3lyp/6-31g(d) opt=ts freq geom=check")
+    put("a/half.com", two)
+    put("a/half.log", first)
+    put("a/full.com", two)
+    put("a/full.log", first + second)
+    scan(conn, root)
+    assert "計算が 2 つ" in row(conn, "half")["detail"]["input_note"] and "1 つ目まで" in row(conn, "half")["detail"]["input_note"]
+    assert row(conn, "full")["detail"]["input_note"] is None
+
+
 def test_conditions_inherited_from_chk(folder):
     """scrf=check・chkbasis は、%oldchk でつながる親の計算の溶媒と基底を使い、親がなければ「不明」と書くこと。"""
     root, conn, put = folder
