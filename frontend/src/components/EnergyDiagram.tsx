@@ -16,12 +16,16 @@ function niceStep(range: number) {
   return (n < 1.5 ? 1 : n < 3 ? 2 : n < 7 ? 5 : 10) * p;
 }
 
-function splitLabel(s: string): string[] {
-  // 「A + B + C」は 2 行目以降に「+ …」を回す（手で作った図と同じ）
+/** 文字のおよその幅（15 px の字）。全角は半角の約 2 倍 */
+const textWidth = (s: string) => [...s].reduce((a, ch) => a + (ch.charCodeAt(0) > 0xff ? 15 : 8), 0);
+
+function splitLabel(s: string, room: number): string[] {
+  // 「A + B + C」は 2 行目以降に「+ …」を回す（手で作った図と同じ）。段の幅に入らないときは、1 行目も 1 つだけにする
   const parts = s.split(/\s+\+\s+/);
-  if (parts.length === 1 || s.length <= 16) return [s];
-  if (parts.length === 2) return [parts[0], "+ " + parts[1]];
-  return [parts[0] + " + " + parts[1], ...parts.slice(2).map((p) => "+ " + p)];
+  if (parts.length === 1 || (s.length <= 16 && textWidth(s) <= room)) return [s];
+  const two = parts[0] + " + " + parts[1];
+  if (parts.length === 2 || textWidth(two) > room) return [parts[0], ...parts.slice(1).map((p) => "+ " + p)];
+  return [two, ...parts.slice(2).map((p) => "+ " + p)];
 }
 
 /** 名前にも構造にも出していない、待っているだけの分子（名前と数） */
@@ -314,7 +318,7 @@ const EnergyDiagram = forwardRef<SVGSVGElement, Props>(function EnergyDiagram(
             const sts = res.states[p.i].structures || [];
             if (!sts.length || p.v === null || (cont && p === pts[0])) return null; // 続きの最初の段の構造は上にある
             const v = p.v;
-            const nl = labels ? splitLabel(p.label).length : 0;
+            const nl = labels ? splitLabel(p.label, slot - 6).length : 0;
             const restH = restLines[p.i].length * REST_LH;
             const w = Math.min(slot * 0.98, 300 * Math.max(1, Math.min(2, slot / 192)));
             const aboveTop = top - 6, aboveBot = y(v) - 40;
@@ -354,7 +358,7 @@ const EnergyDiagram = forwardRef<SVGSVGElement, Props>(function EnergyDiagram(
           {/* 段 */}
           {pts.map((p) => {
             const color = p.ts ? "#C0392B" : "#222222";
-            const lines = labels ? splitLabel(p.label) : [];
+            const lines = labels ? splitLabel(p.label, slot - 6) : [];
             if (p.v === null) {
               return (
                 <g key={p.i}>

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api, Todo } from "../api";
 import { STATUS, statusLabel } from "../format";
 import { IS_WEB, folderLabel } from "../web/host";
@@ -9,15 +9,16 @@ function scpLines(items: { name: string; dir: string }[], host: string, workdir:
   const win = /^[A-Za-z]:\\/.test(root) || root.includes("\\");
   return items
     .map((it) => {
+      // Windows では最後に \ を付けない（"…\" だと、\" が引用符の打ち消しと読まれて、コマンドプロンプトで失敗する）
       const dest = win
-        ? root.replace(/[\\/]+$/, "") + (it.dir ? "\\" + it.dir.replace(/\//g, "\\") : "") + "\\"
+        ? root.replace(/[\\/]+$/, "") + (it.dir ? "\\" + it.dir.replace(/\//g, "\\") : "")
         : root.replace(/\/+$/, "") + (it.dir ? "/" + it.dir : "") + "/";
       return `scp "${h}:${w}/${it.name}" "${dest}"`;
     })
     .join("\n");
 }
 
-export default function TodoPage({ onOpenCalc }: { onOpenCalc: (id: number) => void }) {
+export default function TodoPage({ onOpenCalc, rev }: { onOpenCalc: (id: number) => void; rev: number }) {
   const [t, setT] = useState<Todo | null>(null);
   const [checked, setChecked] = useState<Record<string, boolean>>({});
   const [withFchk, setWithFchk] = useState(false);
@@ -27,23 +28,36 @@ export default function TodoPage({ onOpenCalc }: { onOpenCalc: (id: number) => v
   const [localRoot, setLocalRoot] = useState("");
   const [copied, setCopied] = useState(false);
   const [savedSettings, setSavedSettings] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const filled = useRef(false); // 設定の欄に、保存してある値を入れたか（再スキャンのあと、入力中の値を消さないため）
 
   useEffect(() => {
+    let live = true;
     api.todo().then((x) => {
+      if (!live) return;
       setT(x);
-      setHost(x.squid.host);
-      setWorkdir(x.squid.workdir);
-      setLocalRoot(x.local_root || "");
-      const c: Record<string, boolean> = {};
-      x.squid.items.forEach((i) => (c[`${i.dir}/${i.name}`] = i.kind === "log"));
-      setChecked(c);
-    });
-  }, []);
+      setErr(null);
+      if (!filled.current) {
+        filled.current = true;
+        setHost(x.squid.host);
+        setWorkdir(x.squid.workdir);
+        setLocalRoot(x.local_root || "");
+      }
+      setChecked((old) => Object.fromEntries(x.squid.items.map((i) => {
+        const k = `${i.dir}/${i.name}`;
+        return [k, old[k] ?? i.kind === "log"];
+      })));
+    }).catch((e) => live && setErr(String((e as Error)?.message || e)));
+    return () => {
+      live = false;
+    };
+  }, [rev]);
 
   const visible = useMemo(
     () => (t ? t.squid.items.filter((i) => i.kind === "log" || (withFchk && i.kind === "fchk") || (withGen && i.kind === "generated_com")) : []),
     [t, withFchk, withGen]
   );
+  if (err && !t) return <p className="pad warn-text">読み込めませんでした：{err}</p>;
   if (!t) return <p className="pad muted">読み込み中…</p>;
   const selected = visible.filter((i) => checked[`${i.dir}/${i.name}`]);
   const cmd = scpLines(selected, host, workdir, localRoot || (IS_WEB ? `[手元の ${folderLabel()} フォルダ]` : t.root));
@@ -62,9 +76,13 @@ export default function TodoPage({ onOpenCalc }: { onOpenCalc: (id: number) => v
     setTimeout(() => setCopied(false), 1500);
   };
   const saveSettings = async () => {
-    await api.saveSettings({ squid_host: host, squid_workdir: workdir, local_root: localRoot });
-    setSavedSettings(true);
-    setTimeout(() => setSavedSettings(false), 1500);
+    try {
+      await api.saveSettings({ squid_host: host, squid_workdir: workdir, local_root: localRoot });
+      setSavedSettings(true);
+      setTimeout(() => setSavedSettings(false), 1500);
+    } catch (e) {
+      alert("保存できませんでした：" + String((e as Error)?.message || e));
+    }
   };
   const cnt = t.squid.counts;
 
@@ -119,19 +137,23 @@ export default function TodoPage({ onOpenCalc }: { onOpenCalc: (id: number) => v
           </div>
           <pre className="cmd">{cmd || "（チェックしたファイルがありません）"}</pre>
           <div className="row-wrap small">
-            <label htmlFor="host">SQUIDのホスト</label>
-            <input id="host" value={host} onChange={(e) => setHost(e.target.value)} placeholder="例：ユーザー名@SQUIDのログインホスト" style={{ width: 300 }} />
-            <label htmlFor="wd">作業ディレクトリ</label>
-            <input id="wd" value={workdir} onChange={(e) => setWorkdir(e.target.value)} placeholder="例：/sqfs/work/グループ/ユーザー名/DFT" style={{ width: 260 }} />
+            <span className="field">
+              <label htmlFor="host">SQUIDのホスト</label>
+              <input id="host" value={host} onChange={(e) => setHost(e.target.value)} placeholder="例：ユーザー名@SQUIDのログインホスト" style={{ width: 300 }} />
+            </span>
+            <span className="field">
+              <label htmlFor="wd">作業ディレクトリ</label>
+              <input id="wd" value={workdir} onChange={(e) => setWorkdir(e.target.value)} placeholder="例：/sqfs/work/グループ/ユーザー名/DFT" style={{ width: 260 }} />
+            </span>
             {IS_WEB && (
-              <>
+              <span className="field">
                 <label htmlFor="lr">手元のフォルダ</label>
                 <input id="lr" value={localRoot} onChange={(e) => setLocalRoot(e.target.value)} placeholder="例：C:\Users\…\DFT" style={{ width: 260 }} />
-              </>
+              </span>
             )}
             <button type="button" onClick={saveSettings}>{savedSettings ? "保存しました" : "保存"}</button>
           </div>
-          <p className="muted small">PowerShell やコマンドプロンプトに貼り付けて実行します。手元の置き場所は、その計算の .com がある フォルダです。</p>
+          <p className="muted small">PowerShell やコマンドプロンプトに貼り付けて実行します。手元の置き場所は、その計算の .com があるフォルダです。</p>
         </div>
       </section>
       <div className="todo-side">

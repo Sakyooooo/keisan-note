@@ -16,9 +16,13 @@ export default function LineagePanel({ data, selected, onSelect, onChanged }: Pr
   const g = data.group;
   const rows = onlyResults ? data.rows.filter((r) => r.e_scf !== null) : data.rows;
   const confirm = async () => {
-    const r = await api.confirmGroup(g.id, name);
-    setEditing(false);
-    onChanged(r.group_id);
+    try {
+      const r = await api.confirmGroup(g.id, name);
+      setEditing(false);
+      onChanged(r.group_id);
+    } catch (e) {
+      alert("確定できませんでした：" + String((e as Error)?.message || e));
+    }
   };
   const common = data.common;
   return (

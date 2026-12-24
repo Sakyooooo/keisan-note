@@ -14,6 +14,22 @@ const pending = new Map<number, { res: (v: unknown) => void; rej: (e: Error) => 
 let onProgress: (p: Progress) => void = () => {};
 let onFchk: (p: Progress) => void = () => {};
 let entries: Entry[] = [];
+// 画面の上に出すお知らせ（メモや図を保存できないとき・同じフォルダを別のタブでも開いているとき）
+let notice: string | null = null;
+let onNotice: (text: string | null) => void = () => {};
+/** お知らせを受け取る。返り値は受け取りをやめる関数。ローカル版では何も来ない */
+export function webNotice(f: (text: string | null) => void): () => void {
+  onNotice = f;
+  f(notice);
+  return () => {
+    onNotice = () => {};
+  };
+}
+function tell(text: string | null) {
+  notice = text;
+  onNotice(text);
+}
+
 let dirHandle: FileSystemDirectoryHandle | null = null;
 let fileList: File[] | null = null;
 let label = "";
@@ -24,6 +40,10 @@ function call<T>(type: string, args: unknown): Promise<T> {
     worker.onmessage = (ev) => {
       const m = ev.data;
       if (m.type === "progress") return m.stage === "fchk" ? onFchk(m) : onProgress(m);
+      if (m.type === "unsaved") {
+        return tell("メモや図を、このブラウザに保存できませんでした（" + m.error + "）。ブラウザの空き容量を確認してください。" +
+          "大事な図は「比較」の「定義を保存」でファイルに残せます。");
+      }
       const p = pending.get(m.id);
       if (!p) return;
       pending.delete(m.id);
@@ -70,6 +90,18 @@ export async function lastHandle(): Promise<FileSystemDirectoryHandle | null> {
 
 export const canPickDirectory = typeof (window as any).showDirectoryPicker === "function";
 
+/** このフォルダの索引を、このタブが使っている印を付ける。もう別のタブが使っていれば知らせる
+ * （タブごとに索引の写しを持つので、両方で編集すると、あとから保存したほうで上書きされる）。 */
+const claimed = new Set<string>();
+function claim(key: string) {
+  if (claimed.has(key)) return;
+  claimed.add(key);
+  navigator.locks?.request("keisan-note:" + key, { ifAvailable: true }, (lock) => {
+    if (lock) return new Promise(() => {}); // タブを閉じるまで持っておく
+    tell("このフォルダは、別のタブかウィンドウでも開いています。両方でメモや図を変えると、あとから保存したほうだけが残ります。どちらかを閉じてください。");
+  }).catch(() => {});
+}
+
 async function walk(h: FileSystemDirectoryHandle, prefix = ""): Promise<Entry[]> {
   const out: Entry[] = [];
   for await (const [name, child] of (h as any).entries() as AsyncIterable<[string, FileSystemHandle]>) {
@@ -77,8 +109,12 @@ async function walk(h: FileSystemDirectoryHandle, prefix = ""): Promise<Entry[]>
       if (SKIP_DIRS.has(name)) continue;
       out.push(...(await walk(child as FileSystemDirectoryHandle, prefix + name + "/")));
     } else {
-      const f = await (child as FileSystemFileHandle).getFile();
-      out.push({ path: prefix + name, size: f.size, mtime: f.lastModified / 1000, file: f });
+      try {
+        const f = await (child as FileSystemFileHandle).getFile();
+        out.push({ path: prefix + name, size: f.size, mtime: f.lastModified / 1000, file: f });
+      } catch {
+        /* 一覧を作っているあいだに消えた・開けないファイルは飛ばす */
+      }
     }
   }
   return out;
@@ -111,6 +147,9 @@ export async function openFolder(src: { handle?: FileSystemDirectoryHandle; file
     fileList = src.files;
     label = (((src.files[0] as any).webkitRelativePath as string) || "").split("/")[0] || "フォルダ";
   }
+  claim(dbKey(label));
+  // メモや図の入った索引を、ブラウザの判断で消されにくくする（使えないブラウザでは何もしない）
+  navigator.storage?.persist?.().catch(() => {});
   await call("init", { dbKey: dbKey(label), label });
   return rescan(progress);
 }

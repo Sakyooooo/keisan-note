@@ -39,6 +39,7 @@ export default defineConfig(({ mode }) => {
       emptyOutDir: true,
       chunkSizeWarningLimit: 6000,
     },
-    server: { proxy: { "/api": "http://127.0.0.1:8765" } },
+    // Host をそのまま渡す（Origin と食い違うと、ローカル版がほかのサイトからの操作とみなして断る）
+    server: { proxy: { "/api": { target: "http://127.0.0.1:8765", changeOrigin: false } } },
   };
 });

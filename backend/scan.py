@@ -31,14 +31,23 @@ PARSERS = {
     ".inp": parse_orca_inp, ".hess": parse_orca_hess,
     ".mol": parse_structure, ".cif": parse_structure, ".xyz": parse_structure,
 }
-PARSER_VERSION = "9"
+PARSER_VERSION = "10"
 SKIP_DIRS = {".git", "__pycache__", ".ipynb_checkpoints"}
 MB = 1024 * 1024
 
 
-def walk(root: Path) -> list[dict]:
+def walk(root: Path, unreadable: list[str] | None = None) -> list[dict]:
+    """フォルダの中のファイルの一覧。開けなかったサブフォルダ（相対パス）は unreadable に入れる。"""
+    if not root.is_dir():
+        raise FileNotFoundError(f"フォルダが見つかりません：{root}")
+
+    def failed(e: OSError) -> None:
+        if not e.filename or Path(e.filename) == root:
+            raise e
+        if unreadable is not None:
+            unreadable.append(Path(e.filename).relative_to(root).as_posix())
     out = []
-    for dirpath, dirnames, filenames in os.walk(root):
+    for dirpath, dirnames, filenames in os.walk(root, onerror=failed):
         dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
         for fn in filenames:
             full = Path(dirpath) / fn
@@ -87,17 +96,18 @@ def entry(rel: str, size: int, mtime: float) -> dict:
             "size": size, "mtime": mtime}
 
 
+def _changed(old: dict | None, f: dict) -> bool:
+    """読み直しが要るか。前に読めなかったファイル（ほかのソフトが使用中だったなど）は、変わっていなくても読み直す。"""
+    return (old is None or old["size"] != f["size"] or abs(old["mtime"] - f["mtime"]) > 1e-6
+            or old["parse_error"] is not None)
+
+
 def plan(conn: sqlite3.Connection, found: list[dict]) -> dict:
     """（ブラウザ版用）どのファイルを読む必要があるか：パースが要るもの・ハッシュが要る同サイズの組。"""
-    existing = {r["path"]: dict(r) for r in conn.execute("SELECT path, size, mtime, quick_hash, full_hash FROM files")}
+    existing = {r["path"]: dict(r) for r in conn.execute("SELECT path, size, mtime, parse_error, quick_hash, full_hash FROM files")}
     pv = conn.execute("SELECT value FROM scan_meta WHERE key='parser_version'").fetchone()
     force = (pv is None or pv["value"] != PARSER_VERSION)
-    parse = []
-    for f in found:
-        old = existing.get(f["path"])
-        changed = force or old is None or old["size"] != f["size"] or abs(old["mtime"] - f["mtime"]) > 1e-6
-        if changed and f["ext"] in PARSERS:
-            parse.append(f["path"])
+    parse = [f["path"] for f in found if f["ext"] in PARSERS and (force or _changed(existing.get(f["path"]), f))]
     by_size: dict[int, list] = {}
     for f in found:
         if f["size"] > 0:
@@ -109,13 +119,23 @@ def plan(conn: sqlite3.Connection, found: list[dict]) -> dict:
 
 
 def scan(conn: sqlite3.Connection, root: str | Path, progress=None, found: list[dict] | None = None,
-         hashes: dict | None = None) -> dict:
+         hashes: dict | None = None, provide=None, release=None) -> dict:
     """found を渡すと、フォルダを歩かずにその一覧を使う（ブラウザ版）。root はパーサが読む場所。
-    hashes は {path: (quick, full)}（ブラウザ版で JS が計算したもの）。"""
-    root = Path(root).resolve()
+    hashes は {path: (quick, full)}（ブラウザ版で JS が計算したもの）。
+    provide(path) は 1 つ読む直前に、release(path) は読んだ直後に呼ぶ（ブラウザ版で、読むファイルを 1 つずつメモリに置くため）。"""
+    try:
+        return _scan(conn, Path(root).resolve(), progress, found, hashes, provide, release)
+    except BaseException:
+        conn.rollback()  # 途中まで書いた内容を残さない（次の保存と一緒に確定してしまうのを防ぐ）
+        raise
+
+
+def _scan(conn: sqlite3.Connection, root: Path, progress, found: list[dict] | None, hashes: dict | None,
+          provide, release) -> dict:
     t0 = time.time()
+    unreadable: list[str] = []
     if found is None:
-        found = walk(root)
+        found = walk(root, unreadable)
     existing = {r["path"]: dict(r) for r in conn.execute("SELECT id, path, size, mtime, parsed_at, parse_error, quick_hash, full_hash FROM files")}
     pv = conn.execute("SELECT value FROM scan_meta WHERE key='parser_version'").fetchone()
     force = (pv is None or pv["value"] != PARSER_VERSION)
@@ -125,8 +145,7 @@ def scan(conn: sqlite3.Connection, root: str | Path, progress=None, found: list[
     for i, f in enumerate(found):
         seen.add(f["path"])
         old = existing.get(f["path"])
-        changed = force or old is None or old["size"] != f["size"] or abs(old["mtime"] - f["mtime"]) > 1e-6
-        if not changed:
+        if not force and not _changed(old, f):
             continue
         parsed = None
         err = None
@@ -134,13 +153,22 @@ def scan(conn: sqlite3.Connection, root: str | Path, progress=None, found: list[
         if parser is not None:
             if progress:
                 progress(i, len(found), f["path"])
+            n_parsed += 1
             try:
+                if provide:
+                    provide(f["path"])
                 parsed = parser(root / f["path"])
             except Exception as e:  # 壊れたファイルでも止めない
                 err = f"{type(e).__name__}: {e}"
                 traceback.print_exc()
                 n_errors += 1
-            n_parsed += 1
+                if isinstance(e, OSError) and old is not None:
+                    # 開けないだけ（使用中・同期中など）なら、前に読んだ内容を残しておく。次の再スキャンで読み直す
+                    conn.execute("UPDATE files SET parse_error=? WHERE id=?", (err, old["id"]))
+                    continue
+            finally:
+                if release:
+                    release(f["path"])
         pj = json.dumps(parsed, ensure_ascii=False) if parsed is not None else None
         if old is None:
             conn.execute(
@@ -152,7 +180,9 @@ def scan(conn: sqlite3.Connection, root: str | Path, progress=None, found: list[
                 "UPDATE files SET size=?, mtime=?, parsed_at=?, parse_error=?, parsed_json=?, quick_hash=NULL,"
                 " full_hash=NULL WHERE id=?",
                 (f["size"], f["mtime"], time.time(), err, pj, old["id"]))
-    removed = [p for p in existing if p not in seen]
+    # 開けなかったフォルダの中のファイルは、なくなったのではないので残す
+    kept = tuple(d + "/" for d in unreadable)
+    removed = [p for p in existing if p not in seen and not p.startswith(kept)]
     for p in removed:
         conn.execute("DELETE FROM files WHERE path=?", (p,))
     conn.execute("INSERT OR REPLACE INTO scan_meta(key, value) VALUES ('parser_version', ?)", (PARSER_VERSION,))

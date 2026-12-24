@@ -16,21 +16,24 @@ KNOWN_METHODS = {
     "b1lyp", "bmk", "b98", "hcth", "thcth", "vsxc", "pbeh1pbe", "hfs", "xalpha", "lc-wpbeh",
 }
 GEN_BASIS = {"gen", "genecp"}
+CHK_BASIS = ("chkbasis", "chkbas", "checkbasis")  # 基底を chk から引き継ぐ指定
 
 _DISP_BY_METHOD = {"wb97xd": "wB97X-D 内蔵", "b97d": "B97-D 内蔵", "b97d3": "D3 内蔵", "b2plypd3": "D3 内蔵"}
 
 
 def _strip_spin_prefix(name: str) -> str:
+    """先頭の r / u / ro と、M06-2X・M06-L のようなハイフンを外してそろえる。"""
     n = name.lower()
-    for p in ("ro", "r", "u"):
-        if n.startswith(p) and n[len(p):] in KNOWN_METHODS:
-            return n[len(p):]
+    for x in (n, n.replace("-", "")):
+        for p in ("", "ro", "r", "u"):
+            if x.startswith(p) and x[len(p):] in KNOWN_METHODS:
+                return x[len(p):]
     return n
 
 
 def tokenize_route(route: str) -> list[str]:
-    """空白区切り（括弧内の空白は無視）。"""
-    route = route.strip()
+    """空白かカンマで区切る（括弧の中では区切らない）。「b3lyp / 6-31g(d)」「opt = ts」のような空白は詰める。"""
+    route = re.sub(r"\s*([/=])\s*", r"\1", route.strip())
     if route.startswith("#"):
         route = route[1:]
         if route[:1].lower() in ("p", "n", "t") and (len(route) == 1 or route[1] == " "):
@@ -41,7 +44,7 @@ def tokenize_route(route: str) -> list[str]:
             depth += 1
         elif ch == ")":
             depth = max(0, depth - 1)
-        if ch.isspace() and depth == 0:
+        if (ch.isspace() or ch == ",") and depth == 0:
             if cur:
                 tokens.append("".join(cur))
                 cur = []
@@ -75,10 +78,10 @@ def parse_route(route: str) -> dict:
     method = None
     basis = None
     for t in tokens:
-        if "/" in t and "=" not in t.split("/")[0]:
-            m, b = t.split("/", 1)
-            method = _strip_spin_prefix(m)
-            basis = b
+        # 「手法/基底」。3 つ目があれば密度フィッティング用の基底（m06l/gen/auto）。iop(3/124=40) の / は括弧の中なので関係ない
+        level = split_top_level(t, "/")
+        if len(level) > 1 and "=" not in level[0]:
+            method, basis = _strip_spin_prefix(level[0]), level[1]
             continue
         if "=" in t:
             k, v = t.split("=", 1)
@@ -120,8 +123,9 @@ def parse_route(route: str) -> dict:
 
     solvent_model = None
     solvent = None
-    if "scrf" in kw:
-        so = parse_options(kw["scrf"]) if kw["scrf"] else {}
+    so = parse_options(kw["scrf"]) if kw.get("scrf") else {}
+    scrf_check = "check" in so and "solvent" not in so  # 溶媒は chk から引き継ぐ（この行だけでは分からない）
+    if "scrf" in kw and not scrf_check:
         for model in ("cpcm", "pcm", "smd", "iefpcm", "ipcm", "scipcm"):
             if model in so:
                 solvent_model = model.upper()
@@ -132,8 +136,9 @@ def parse_route(route: str) -> dict:
             solvent = "water"
 
     dispersion = None
-    if "empiricaldispersion" in kw:
-        dispersion = kw["empiricaldispersion"].strip("()").upper() or "GD3"
+    disp = next((v for k, v in kw.items() if len(k) >= 2 and "empiricaldispersion".startswith(k)), None)  # em=gd3bj も同じ
+    if disp is not None:
+        dispersion = disp.strip("()").upper() or "GD3"
     elif method in _DISP_BY_METHOD:
         dispersion = _DISP_BY_METHOD[method]
 
@@ -148,6 +153,8 @@ def parse_route(route: str) -> dict:
         "opt_options": opt_opts,
         "solvent_model": solvent_model,
         "solvent": solvent,
+        "scrf_check": scrf_check,
+        "basis_check": basis in CHK_BASIS or (basis is None and any(k in kw for k in CHK_BASIS)),
         "dispersion": dispersion,
         "geom_check": bool(re.search(r"(all)?check", geom)),
         "guess_read": "read" in guess or "check" in guess,

@@ -6,8 +6,15 @@ export const RCOV: Record<string, number> = {
   Ti: 1.6, V: 1.53, Cr: 1.39, Mn: 1.39, Fe: 1.32, Co: 1.26, Ni: 1.24, Cu: 1.32, Zn: 1.22,
   Zr: 1.75, Nb: 1.64, Mo: 1.54, Ru: 1.46, Rh: 1.42, Pd: 1.39, Ag: 1.45,
   Hf: 1.75, Ta: 1.7, W: 1.62, Re: 1.51, Os: 1.44, Ir: 1.41, Pt: 1.36, Au: 1.36,
+  He: 0.28, Be: 0.96, Ne: 0.58, Ar: 1.06, Ca: 1.76, Sc: 1.7, Ga: 1.22, Ge: 1.2, As: 1.19, Kr: 1.16, Rb: 2.2, Sr: 1.95,
+  Y: 1.9, Tc: 1.47, Cd: 1.44, In: 1.42, Sb: 1.39, Te: 1.38, Xe: 1.4, Cs: 2.44, Ba: 2.15, La: 2.07, Ce: 2.04, Pr: 2.03,
+  Nd: 2.01, Pm: 1.99, Sm: 1.98, Eu: 1.98, Gd: 1.96, Tb: 1.94, Dy: 1.92, Ho: 1.92, Er: 1.89, Tm: 1.9, Yb: 1.87,
+  Lu: 1.87, Hg: 1.32, Tl: 1.45, Pb: 1.46, Bi: 1.48, Th: 2.06, U: 1.96,
 };
-export const METALS = new Set(["Li", "Na", "K", "Mg", "Al", "Ti", "V", "Cr", "Mn", "Fe", "Co", "Ni", "Cu", "Zn", "Zr", "Nb", "Mo", "Ru", "Rh", "Pd", "Ag", "Hf", "Ta", "W", "Re", "Os", "Ir", "Pt", "Au", "Sn"]);
+export const METALS = new Set(["Li", "Na", "K", "Mg", "Al", "Ti", "V", "Cr", "Mn", "Fe", "Co", "Ni", "Cu", "Zn", "Zr", "Nb", "Mo", "Ru", "Rh", "Pd", "Ag", "Hf", "Ta", "W", "Re", "Os", "Ir", "Pt", "Au", "Sn",
+  "Be", "Ca", "Sc", "Ga", "Rb", "Sr", "Y", "Tc", "Cd", "In", "Cs", "Ba", "La", "Ce", "Pr", "Nd", "Pm", "Sm", "Eu",
+  "Gd", "Tb", "Dy", "Ho", "Er", "Tm", "Yb", "Lu", "Hg", "Tl", "Pb", "Bi", "Th", "U",
+]);
 export const isMetal = (el: string) => METALS.has(el);
 
 /**

@@ -2,14 +2,19 @@
 import { api } from "../api";
 import { Fchk, moName, readFchk, readMo } from "./fchk";
 
-const heads = new Map<number, Promise<Fchk>>();
+/** 索引の中の .fchk。mtime は、計算し直して入れ替えたファイルを前のものと取り違えないために使う */
+export type FchkRef = { file_id: number; size: number; mtime?: number; name: string };
+export const fchkKey = (f: FchkRef) => `${f.file_id}:${f.size}:${f.mtime ?? ""}`;
 
-export function loadFchk(fileId: number, size: number): Promise<Fchk> {
-  let p = heads.get(fileId);
+const heads = new Map<string, Promise<Fchk>>();
+
+export function loadFchk(f: FchkRef): Promise<Fchk> {
+  const key = fchkKey(f);
+  let p = heads.get(key);
   if (!p) {
-    p = readFchk((s, e) => api.rawRange(fileId, s, e), size);
-    p.catch(() => heads.delete(fileId));
-    heads.set(fileId, p);
+    p = readFchk((s, e) => api.rawRange(f.file_id, s, e), f.size);
+    p.catch(() => heads.delete(key));
+    heads.set(key, p);
   }
   return p;
 }
@@ -35,14 +40,14 @@ function getWorker() {
 }
 
 /** 軌道の cube（文字列）を作る。spin・k は α/β と軌道の番号（1 から）。 */
-export async function orbitalCube(fileId: number, size: number, spin: "alpha" | "beta", k: number, title: string,
+export async function orbitalCube(ref: FchkRef, spin: "alpha" | "beta", k: number, title: string,
   onProgress?: (phase: string, p: number) => void, maxN = 80): Promise<string> {
   // 進み具合（全体を 0〜1 で）：fchk の先頭 0〜0.08、係数 0.08〜0.12、計算 0.12〜0.97、残りは表示の準備
   onProgress?.("fchk を読んでいます", 0.02);
-  const f = await loadFchk(fileId, size);
+  const f = await loadFchk(ref);
   if (f.unsupported) throw new Error(f.unsupported);
   onProgress?.("軌道の係数を読んでいます", 0.08);
-  const C = await readMo(f, (s, e) => api.rawRange(fileId, s, e), spin, k);
+  const C = await readMo(f, (s, e) => api.rawRange(ref.file_id, s, e), spin, k);
   onProgress?.(`${moName(f, spin, k)} を計算中`, 0.12);
   const id = ++seq;
   const mo = spin === "beta" ? f.nmo + k : k; // Gaussian の cube と同じ番号の付け方

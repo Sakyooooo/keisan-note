@@ -94,7 +94,39 @@ def parse_atoms(lines: list[str]) -> list[dict]:
     return atoms
 
 
+_LINK1 = re.compile(r"^\s*--link1--\s*$", re.I | re.M)
+
+
 def parse_com_text(text: str) -> dict:
+    """1 つ目の計算の内容。--Link1-- で続く計算があれば、その条件を more_jobs に入れる（log の代表の計算と対応づけるため）。"""
+    first, *rest = [_parse_job(t) for t in _LINK1.split(text)]
+    prev = first
+    more = []
+    for job in rest:
+        if not job["route"]:
+            continue  # 最後の --Link1-- のあとが空
+        # chk から引き継ぐ指定（chkbasis・scrf=check）は、前の計算の条件と同じ
+        if job["basis_check"]:
+            job["basis_map"], job["ecp_map"] = prev["basis_map"], prev["ecp_map"]
+        if job["scrf_check"]:
+            job["solvent_model"], job["solvent"] = prev["solvent_model"], prev["solvent"]
+        for k in ("charge", "multiplicity"):
+            if job[k] is None:
+                job[k] = prev[k]
+        prev = job
+        more.append({k: job[k] for k in _JOB_KEYS})
+    if more:
+        first["more_jobs"] = more
+    return first
+
+
+# 2 つ目以降の計算で残す項目（座標などは 1 つ目のものを使う）
+_JOB_KEYS = ("route", "keywords", "method", "route_basis", "job_types", "opt_options", "solvent_model", "solvent", "scrf_check",
+             "basis_check", "dispersion", "geom_check", "guess_read", "nmr_options", "charge", "multiplicity", "basis_map",
+             "ecp_map")
+
+
+def _parse_job(text: str) -> dict:
     lines = text.split("\n")
     link0: dict[str, str] = {}
     i = 0
@@ -158,7 +190,7 @@ def parse_com_text(text: str) -> dict:
         if is_genecp and basis_seen and not ecp_map and _ELEMENT_LINE.match(sec[0]):
             ecp_map = _parse_ecp_block(sec)
             continue
-    if not is_gen and rinfo["route_basis"]:
+    if not is_gen and rinfo["route_basis"] and not rinfo["basis_check"]:
         basis_map = {"*": rinfo["route_basis"]}
 
     scans = []

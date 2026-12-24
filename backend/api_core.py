@@ -184,7 +184,8 @@ def build_routes(st) -> Router:
             dd = dirs.setdefault(gid, {})
             k = (d or "").replace("\\", "/").strip("/")
             dd[k] = dd.get(k, 0) + 1
-        for g in c.execute("SELECT g.*, (SELECT COUNT(*) FROM calculations c WHERE c.group_id=g.id) n FROM groups g"):
+        for g in c.execute("SELECT g.*, (SELECT COUNT(*) FROM calculations c WHERE c.group_id=g.id) n FROM groups g "
+                           "ORDER BY g.confirmed DESC, LOWER(g.name), g.id"):
             d = dict(g)
             d["n_orb"] = n_orb.get(d["id"], 0)
             # 左の一覧をフォルダごとに折りたたむための、グループの計算がいちばん多いフォルダ
@@ -326,7 +327,7 @@ def build_routes(st) -> Router:
                 mo = (cp.get("mos") or [None])[0]
                 info = _mo_info(mo, d.get("homo_index"), d["detail"].get("orb"))
                 cubes.append({"file_id": f["id"], "name": f["name"], "mo": mo, "label": info["label"], "short": info["short"],
-                              "spin": info["spin"], "somo": bool(info.get("somo")), "size": f["size"]})
+                              "spin": info["spin"], "somo": bool(info.get("somo")), "size": f["size"], "mtime": f["mtime"]})
         cubes.sort(key=lambda x: (x["spin"] == "beta", x["mo"] or 0))
         d["cubes"] = cubes
         sib = [_calc_row(x) for x in c.execute("SELECT * FROM calculations WHERE group_id=?", (r["group_id"],))]
@@ -383,8 +384,9 @@ def build_routes(st) -> Router:
 
     # ---- ORCA → .fchk（ローカル版はここで変換。ブラウザ版はワーカーが web_entry.molden_to_fchk で変換してダウンロード） ----
     def _fchk_src(cid: int):
+        """（.fchk の名前、電荷、.gbw、.molden）。同じ名前の計算が別のフォルダにもあれば、書き出し先で上書きし合わないよう、フォルダ名を付ける。"""
         c = conn()
-        r = c.execute("SELECT name, charge, detail_json FROM calculations WHERE id=?", (cid,)).fetchone()
+        r = c.execute("SELECT name, dir, charge, detail_json FROM calculations WHERE id=?", (cid,)).fetchone()
         if not r:
             raise ApiError(404, "計算がありません")
         if (json.loads(r["detail_json"] or "{}")).get("program") != "orca":
@@ -393,8 +395,9 @@ def build_routes(st) -> Router:
                                          "WHERE cf.calc_id=?", (cid,))]
         gbw = next((f for f in fs if f["name"].lower().endswith(".gbw")), None)
         molden = next((f for f in fs if f["name"].lower().endswith((".molden.input", ".molden"))), None)
-        st.last_fchk_charge = r["charge"]
-        return r["name"], gbw, molden
+        twins = c.execute("SELECT COUNT(*) FROM calculations WHERE LOWER(name)=LOWER(?)", (r["name"],)).fetchone()[0]
+        out = "_".join((r["dir"] or "").split("/") + [r["name"]]).lstrip("_") if twins > 1 else r["name"]
+        return {"name": r["name"], "out": out, "charge": r["charge"]}, gbw, molden
 
     def _out_dir():
         from pathlib import Path
@@ -410,17 +413,17 @@ def build_routes(st) -> Router:
     @r.get("/api/calcs/{cid}/fchk")
     def fchk_info(cid: int):
         from .convert import commands
-        name, gbw, molden = _fchk_src(cid)
+        src, gbw, molden = _fchk_src(cid)
         local = bool(getattr(st, "local", False))
-        res = {"local": local, "name": name, "gbw": gbw, "molden": molden, "commands": commands(name),
-               "charge": getattr(st, "last_fchk_charge", None)}
+        res = {"local": local, "name": src["name"], "gbw": gbw, "molden": molden, "commands": commands(src["name"]),
+               "charge": src["charge"]}
         if local:
             out = _out_dir()
             from .convert import builtin_available
             res["tools"] = _tools()
             res["builtin"] = builtin_available()
             res["out_dir"] = str(out)
-            done = out / f"{name}.fchk"
+            done = out / f"{src['out']}.fchk"
             res["existing"] = str(done) if done.is_file() else None
         return res
 
@@ -430,10 +433,10 @@ def build_routes(st) -> Router:
         from .convert import convert
         if not getattr(st, "local", False):
             raise ApiError(400, "ブラウザ版では変換できません（ローカル版を使うか、表示のコマンドを使ってください）")
-        name, gbw, molden = _fchk_src(cid)
+        src, gbw, molden = _fchk_src(cid)
         root = Path(st.root)
-        return convert(root, name, root / gbw["path"] if gbw else None, root / molden["path"] if molden else None,
-                       _out_dir(), _tools(), charge=getattr(st, "last_fchk_charge", None))
+        return convert(root, src["name"], root / gbw["path"] if gbw else None, root / molden["path"] if molden else None,
+                       _out_dir(), _tools(), charge=src["charge"], out_name=src["out"])
 
     @r.post("/api/fchk/open")
     def fchk_open():
@@ -487,6 +490,10 @@ def build_routes(st) -> Router:
                 raise ApiError(400, "移動先がありません")
             ug = c.execute("INSERT INTO user_groups(name, confirmed, created_at) VALUES (?,1,?)",
                            (b.new_group_name.strip(), time.time())).lastrowid
+        # 確定していないグループから 1 つだけ移すとき、残りの計算が仲間としてついて行かないように、残ることを記録しておく
+        c.execute("INSERT OR IGNORE INTO group_assign(calc_key, user_group_id) SELECT o.key, NULL FROM calculations o "
+                  "JOIN calculations m ON m.group_id=o.group_id JOIN groups g ON g.id=m.group_id "
+                  "WHERE m.key=? AND o.key<>m.key AND g.user_group_id IS NULL", (b.calc_key,))
         c.execute("INSERT OR REPLACE INTO group_assign(calc_key, user_group_id) VALUES (?,?)", (b.calc_key, ug))
         c.commit()
         from .model.assemble import build
@@ -595,11 +602,11 @@ def build_routes(st) -> Router:
     @r.get("/api/search")
     def search(q: str):
         c = conn()
-        like = f"%{q}%"
+        like = "%" + re.sub(r"([\\%_])", r"\\\1", q.strip()) + "%"  # _ と % は文字そのものとして探す（LIKE では「任意の文字」の意味）
+        cols = ("display_name", "title", "method", "main_basis", "memo", "formula")
         rows = c.execute(
-            "SELECT id, display_name, group_id, status, method, main_basis FROM calculations WHERE display_name LIKE ? OR "
-            "title LIKE ? OR method LIKE ? OR main_basis LIKE ? OR memo LIKE ? OR formula LIKE ? ORDER BY sort_time DESC LIMIT 50",
-            (like,) * 6)
+            "SELECT id, display_name, group_id, status, method, main_basis FROM calculations WHERE "
+            + " OR ".join(f"{k} LIKE ? ESCAPE '\\'" for k in cols) + " ORDER BY sort_time DESC LIMIT 50", (like,) * len(cols))
         return [dict(r) for r in rows]
 
     return r
@@ -672,27 +679,27 @@ def _mo_label(mo: int | None, homo: int | None, orb: dict | None = None) -> str:
 
 
 def _common_conditions(calcs: list[dict]) -> dict:
-    """グループ内で共通の計算条件（表の下に表示）。"""
+    """グループ内で共通の計算条件（表の下に表示）。条件の分かる計算（route のあるもの）が全部同じときだけ「共通」とする。"""
+    from .model.summary import solvent_text
     from .parsers.route import pretty_basis, pretty_method
+    known = [c for c in calcs if c.get("route") or c.get("method")]
 
-    def uniq(vals):
-        v = {x for x in vals if x}
+    def common(f):
+        v = {f(c) for c in known}
         return v.pop() if len(v) == 1 else None
 
-    m = uniq(c.get("method") for c in calcs)
-    ecp = uniq(json.dumps(c.get("ecp_map"), sort_keys=True) for c in calcs if c.get("ecp_map"))
-    solv = uniq(f"{c.get('solvent_model')}|{c.get('solvent')}" for c in calcs if c.get("solvent_model"))
-    disp = uniq(c.get("dispersion") for c in calcs)
     out = {}
+    m = common(lambda c: c.get("method"))
     if m:
         out["method"] = pretty_method(m)
-    if ecp:
-        e = json.loads(ecp)
-        out["ecp"] = "、".join(f"{k} = {pretty_basis(v)}" for k, v in e.items())
-    if solv:
-        a, b = solv.split("|")
-        from .model.summary import solvent_text
-        out["solvent"] = solvent_text(a, b)
+    # ECP は使う元素だけに書くので、書いてある計算どうしで比べる（配位子や基質だけの計算には、もともとない）
+    ecp = {json.dumps(c["ecp_map"], sort_keys=True) for c in known if c.get("ecp_map")}
+    if len(ecp) == 1:
+        out["ecp"] = "、".join(f"{k} = {pretty_basis(v)}" for k, v in json.loads(ecp.pop()).items())
+    solv = common(lambda c: (c.get("solvent_model"), (c.get("solvent") or "").lower()))
+    if solv and solv[0]:
+        out["solvent"] = solvent_text(*solv)
+    disp = common(lambda c: c.get("dispersion"))
     if disp:
         out["dispersion"] = disp
     return out

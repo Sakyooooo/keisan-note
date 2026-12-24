@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, AutoFeedback, AutoSystem, Choice, Diagram, DiagramResult, DiagramSnapshot, DiagramSpec, FinishedCheck, specInFolder, SpinPair } from "../api";
 import { AutoSystemCard, checkBadge, FeedbackList, FinishedCheckView } from "./AutoSystemCard";
+import { parseDiagramFile, useDiagramDoc } from "./diagramDoc";
 import { MULT, STATUS, statusLabel } from "../format";
 import EnergyDiagram from "./EnergyDiagram";
 import DiagramFrame from "./DiagramFrame";
@@ -36,8 +37,10 @@ function blankSpec(): DiagramSpec {
   return { states: [{ label: "出発", calcs: [] }], qty: "G", std1M: true, notes: [] };
 }
 
-export default function ComparePage({ onOpenCalc, incoming, onIncomingUsed, folder = null, folderName, onClearFolder }: {
+export default function ComparePage({ onOpenCalc, rev = 0, incoming, onIncomingUsed, folder = null, folderName, onClearFolder }: {
   onOpenCalc: (id: number) => void;
+  /** 再スキャンなどで計算が変わるたびに増える番号 */
+  rev?: number;
   /** フォルダの一覧の「比較」から開いたときのフォルダ。そのフォルダで作れる図を上に提案する */
   folder?: string | null;
   /** フォルダに自分で付けた名前 */
@@ -48,8 +51,13 @@ export default function ComparePage({ onOpenCalc, incoming, onIncomingUsed, fold
   onIncomingUsed?: () => void;
 }) {
   const [diagrams, setDiagrams] = useState<Diagram[]>([]);
-  const [cur, setCur] = useState<Diagram | null>(null);
-  const [res, setRes] = useState<DiagramResult | null>(null);
+  const putInList = (d: Diagram) => setDiagrams((ds) => (ds.some((x) => x.id === d.id) ? ds.map((x) => (x.id === d.id ? d : x)) : [...ds, d]));
+  const { key: docKey, cur, saved, error: saveErr, open, edit: editDoc, store, remove, retry } = useDiagramDoc(putInList);
+  const [ready, setReady] = useState(false);
+  const [loadErr, setLoadErr] = useState<string | null>(null);
+  // 計算した結果と、どの図のどの定義から計算したか（別の図の結果を、いまの図のものとして出さないため）
+  const [out, setOut] = useState<{ docKey: number; spec: DiagramSpec; res: DiagramResult } | null>(null);
+  const [computeErr, setComputeErr] = useState<string | null>(null);
   const [choices, setChoices] = useState<Choice[]>([]);
   const [spin, setSpin] = useState<SpinPair[]>([]);
   // null は「探している途中」。探すのに数秒〜十数秒かかる（ブラウザ版は特に）ので、その間は「見つからない」と言わない
@@ -58,26 +66,34 @@ export default function ComparePage({ onOpenCalc, incoming, onIncomingUsed, fold
   const autoStarted = useRef(false);
   const [check, setCheck] = useState<FinishedCheck | null>(null);
   const [feedback, setFeedback] = useState<AutoFeedback[]>([]);
-  const [saved, setSaved] = useState(true);
   const svgRef = useRef<SVGSVGElement>(null);
+  const msg = (e: unknown) => String((e as Error)?.message || e);
 
   useEffect(() => {
     api.diagrams().then((ds) => {
       setDiagrams(ds);
       if (incoming) {
-        setCur({ id: 0, title: incoming.title, spec: incoming.spec });
-        setSaved(false);
+        open({ id: 0, title: incoming.title, spec: incoming.spec });
         onIncomingUsed?.();
       } else {
-        setCur(ds[0] || { id: 0, title: "反応エネルギー図", spec: blankSpec() });
+        // 前に開いていた図があればその続き（保存していない変更があればそのまま、なければ保存されている内容）
+        const now = ds.find((d) => d.id === cur?.id);
+        if (!cur || (cur.id && !now)) open(ds[0] || { id: 0, title: "反応エネルギー図", spec: blankSpec() });
+        else if (now && saved) open(now);
       }
-    });
-    api.choices().then(setChoices);
-    api.spin().then(setSpin);
+      setReady(true);
+    }).catch((e) => setLoadErr(msg(e)));
     // 自動の組み合わせ探しは重いので、図の計算が先に返ってから始める（ブラウザ版は1つずつ順に処理するため）
     const t = setTimeout(startAuto, 3000);
     return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  useEffect(() => {
+    api.choices().then(setChoices).catch((e) => setLoadErr(msg(e)));
+    api.spin().then(setSpin).catch(() => {});
+    if (autoStarted.current) loadAuto(); // 再スキャンしたあと
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rev]);
 
   function startAuto() {
     if (autoStarted.current) return;
@@ -95,46 +111,49 @@ export default function ComparePage({ onOpenCalc, incoming, onIncomingUsed, fold
       })
       .catch((e) => {
         setAuto([]);
-        setAutoErr(String((e as Error)?.message || e));
+        setAutoErr(msg(e));
       });
   }
   const sendFeedback = async (f: Parameters<typeof api.addFeedback>[0]) => {
-    await api.addFeedback(f);
-    loadAuto();
+    try {
+      await api.addFeedback(f);
+      loadAuto();
+    } catch (e) {
+      alert("直しを保存できませんでした：" + msg(e));
+    }
   };
   const undoFeedback = async (id: number) => {
-    await api.deleteFeedback(id);
-    loadAuto();
+    try {
+      await api.deleteFeedback(id);
+      loadAuto();
+    } catch (e) {
+      alert("取り消せませんでした：" + msg(e));
+    }
   };
+  const res = out?.docKey === docKey ? out.res : null;
   useEffect(() => {
     if (res) startAuto();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [res]);
 
-  // 再計算
+  // 再計算。文字を打つたびに計算し直さないよう、続けて編集している間は少し待つ
+  const spec0 = ready ? cur?.spec : undefined;
   useEffect(() => {
-    if (!cur) return;
+    if (!spec0) return;
     let live = true;
-    api.compute(cur.spec).then((r) => live && setRes(r));
+    const t = setTimeout(() => {
+      api.compute(spec0).then((r) => {
+        if (!live) return;
+        setOut({ docKey, spec: spec0, res: r });
+        setComputeErr(null);
+      }).catch((e) => live && setComputeErr(msg(e)));
+    }, res ? 150 : 0);
     return () => {
       live = false;
+      clearTimeout(t);
     };
-  }, [cur]);
-
-  // 自動保存（索引 DB に保存。フォルダには書かない）
-  useEffect(() => {
-    // 完成形の図は勝手に上書きしない（「完成形を更新」を押したときだけ保存）
-    if (!cur || saved || cur.finished) return;
-    const t = setTimeout(async () => {
-      const r = await api.saveDiagram({ id: cur.id || null, title: cur.title, spec: cur.spec });
-      if (!cur.id) setCur((c) => (c ? { ...c, id: r.id } : c));
-      setDiagrams((ds) => {
-        const d = { ...cur, id: r.id };
-        return ds.some((x) => x.id === r.id) ? ds.map((x) => (x.id === r.id ? d : x)) : [...ds, d];
-      });
-      setSaved(true);
-    }, 500);
-    return () => clearTimeout(t);
-  }, [cur, saved]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [spec0, rev]);
 
   const byKey = useMemo(() => Object.fromEntries(choices.map((c) => [c.key, c])), [choices]);
   const groupsOfChoices = useMemo(() => {
@@ -147,12 +166,11 @@ export default function ComparePage({ onOpenCalc, incoming, onIncomingUsed, fold
     return [...m.entries()];
   }, [choices]);
 
-  if (!cur) return <p className="pad muted">読み込み中…</p>;
+  if (loadErr && !ready) return <div className="note note-err">図を読み込めませんでした：{loadErr}</div>;
+  if (!cur || !ready) return <p className="pad muted">読み込み中…</p>;
   const spec = cur.spec;
-  const edit = (f: (s: DiagramSpec) => DiagramSpec, title?: string) => {
-    setCur({ ...cur, title: title ?? cur.title, spec: f(structuredClone(spec)) });
-    setSaved(false);
-  };
+  const edit = (f: (s: DiagramSpec) => DiagramSpec, title?: string) =>
+    editDoc({ ...cur, title: title ?? cur.title, spec: f(structuredClone(spec)) });
   const setState = (i: number, f: (s: DiagramSpec["states"][number]) => void) =>
     edit((s) => {
       f(s.states[i]);
@@ -166,47 +184,39 @@ export default function ComparePage({ onOpenCalc, incoming, onIncomingUsed, fold
       return s;
     });
 
+  /** 別の図に移る前に。作業中の図は自動で保存するが、完成形の図の変更は「完成形を更新」を押すまで保存しないので確かめる */
+  const canLeave = () => saved || !cur.finished ||
+    window.confirm(`完成形の図「${cur.title}」の変更を、まだ保存していません。変更を捨てて、別の図に移りますか？`);
   const pick = (id: number) => {
     const d = diagrams.find((x) => x.id === id);
-    if (d) {
-      setCur(d);
-      setSaved(true);
-    }
+    if (d && canLeave()) open(d);
   };
-  const putDiagram = (d: Diagram) => {
-    setCur(d);
-    setDiagrams((ds) => (ds.some((x) => x.id === d.id) ? ds.map((x) => (x.id === d.id ? d : x)) : [...ds, d]));
-    setSaved(true);
-  };
-  /** 完成形として保存（今の値を記録する）。完成形の図なら、変更を反映して保存し直す */
   const recheck = () => {
     if (auto !== null) api.autoCheck().then(setCheck).catch(() => {});
   };
-  const finish = async () => {
-    putDiagram(await api.saveDiagram({ id: cur.id || null, title: cur.title, spec: cur.spec, finished: true }));
-    recheck();
+  /** 完成形として保存（今の値を記録する）。完成形の図なら、変更を反映して保存し直す。false なら完成形から外す */
+  const finish = async (finished = true) => {
+    try {
+      await store(finished);
+      recheck();
+    } catch (e) {
+      alert("保存できませんでした：" + msg(e));
+    }
   };
-  const unfinish = async () => {
-    if (!cur.id) return;
-    putDiagram(await api.saveDiagram({ id: cur.id, title: cur.title, spec: cur.spec, finished: false }));
-    recheck();
-  };
-  const newDiagram = () => {
-    setCur({ id: 0, title: "新しい反応エネルギー図", spec: blankSpec() });
-    setSaved(false);
-  };
-  const dup = () => {
-    setCur({ id: 0, title: cur.title + "（コピー）", spec: structuredClone(spec) });
-    setSaved(false);
-  };
+  const newDiagram = () => canLeave() && open({ id: 0, title: "新しい反応エネルギー図", spec: blankSpec() });
+  const dup = () => canLeave() && open({ id: 0, title: cur.title + "（コピー）", spec: structuredClone(spec) }, true);
   const del = async () => {
     if (!cur.id) return;
-    if (cur.finished && !window.confirm(`完成形の図「${cur.title}」を削除します。よろしいですか？`)) return;
-    await api.deleteDiagram(cur.id);
+    if (!window.confirm(`${cur.finished ? "完成形の図" : "図"}「${cur.title}」を削除します。元に戻せません。よろしいですか？`)) return;
+    try {
+      await remove();
+    } catch (e) {
+      alert("削除できませんでした：" + msg(e));
+      return;
+    }
     const rest = diagrams.filter((d) => d.id !== cur.id);
     setDiagrams(rest);
-    setCur(rest[0] || { id: 0, title: "反応エネルギー図", spec: blankSpec() });
-    setSaved(true);
+    open(rest[0] || { id: 0, title: "反応エネルギー図", spec: blankSpec() });
   };
   const exportJson = () => {
     const blob = new Blob([JSON.stringify({ keisan_note_diagram: 1, title: cur.title, spec }, null, 2)], { type: "application/json" });
@@ -218,26 +228,26 @@ export default function ComparePage({ onOpenCalc, incoming, onIncomingUsed, fold
   };
   const importJson = async (f: File) => {
     try {
-      const d = JSON.parse(await f.text());
-      if (!d.spec || !Array.isArray(d.spec.states)) throw new Error("形式が違います");
-      setCur({ id: 0, title: d.title || "読み込んだ図", spec: d.spec });
-      setSaved(false);
+      const d = parseDiagramFile(await f.text());
+      if (canLeave()) open({ id: 0, ...d }, true);
     } catch (e) {
-      alert("読み込めませんでした：" + String((e as Error).message || e));
+      alert("読み込めませんでした：" + msg(e));
     }
   };
   const fname = (cur.title || "energy_diagram").replace(/[\\/:*?"<>|\s]+/g, "_") + "_" + spec.qty;
   const nOk = res?.checks.filter((c) => c.ok === true).length ?? 0;
   const nWarn = res?.checks.filter((c) => c.ok === false).length ?? 0;
 
+  // 開いただけでは保存しない（見るたびに「作業中」の図が増えないように）。変更したときか、完成形にしたときに保存する
   const openAuto = (a: AutoSystem) => {
-    setCur({ id: 0, title: a.title, spec: structuredClone(a.spec) });
-    setSaved(false);
+    if (!canLeave()) return;
+    open({ id: 0, title: a.title, spec: structuredClone(a.spec) });
     window.scrollTo({ top: 0 });
   };
   const finishedList = diagrams.filter((d) => d.finished);
   const workingList = diagrams.filter((d) => !d.finished);
-  const diff = cur.finished && cur.snapshot && res && saved ? snapshotDiff(cur.snapshot, res) : [];
+  const fresh = !!res && out?.spec === spec; // いまの定義で計算し終わっているか
+  const diff = cur.finished && cur.snapshot && fresh && saved ? snapshotDiff(cur.snapshot, res) : [];
   const shownAuto = (auto || []).filter((a) => !a.hidden);
   const hiddenAuto = (auto || []).filter((a) => a.hidden);
   const autoDiagrams = shownAuto.filter((a) => !a.screen);
@@ -306,15 +316,19 @@ export default function ComparePage({ onOpenCalc, incoming, onIncomingUsed, fold
           {cur.finished ? (
             <>
               <span className="pill ok" title={`保存した日時：${SAVED_AT(cur.saved_at)}`}>★ 完成形</span>
-              {!saved && <button type="button" className="primary" onClick={finish} title="今の変更で完成形を保存し直します">完成形を更新</button>}
-              {!saved && <button type="button" onClick={() => pick(cur.id)}>変更を取り消す</button>}
-              <button type="button" onClick={unfinish} title="完成形の印を外して「作業中」に戻します（図は消えません）">完成形から外す</button>
+              {!saved && <button type="button" className="primary" onClick={() => finish()} title="今の変更で完成形を保存し直します">完成形を更新</button>}
+              {!saved && <button type="button" onClick={() => { const d = diagrams.find((x) => x.id === cur.id); if (d) open(d); }}>変更を取り消す</button>}
+              <button type="button" onClick={() => finish(false)} title="完成形の印を外して「作業中」に戻します（図は消えません）">完成形から外す</button>
               <span className="muted small">{saved ? `${SAVED_AT(cur.saved_at)} に保存` : "変更はまだ保存していません"}</span>
             </>
           ) : (
             <>
-              <button type="button" className="primary" onClick={finish} title="この図を完成形として保存します。計算が増えても中身は変わらず、値が変わったときはお知らせします">★ 完成形として保存</button>
-              <span className="muted small">{saved ? "作業中（自動保存済み）" : "保存中…"}</span>
+              <button type="button" className="primary" onClick={() => finish()} title="この図を完成形として保存します。計算が増えても中身は変わらず、値が変わったときはお知らせします">★ 完成形として保存</button>
+              {saveErr ? (
+                <span className="small warn-text">保存できませんでした（{saveErr}）<button type="button" className="mini" onClick={retry}>もう一度</button></span>
+              ) : (
+                <span className="muted small">{!saved ? "保存中…" : cur.id ? "作業中（自動保存済み）" : "まだ保存していません（変更すると自動で保存します）"}</span>
+              )}
             </>
           )}
           <div className="grow" />
@@ -349,11 +363,13 @@ export default function ComparePage({ onOpenCalc, incoming, onIncomingUsed, fold
           <label className="small row-wrap">図のタイトル
             <input value={cur.title} onChange={(e) => edit((s) => s, e.target.value)} style={{ flex: "1 1 300px" }} />
           </label>
-          {cur.finished && saved && res && (diff.length > 0 ? (
+          {computeErr && <div className="note note-err" style={{ margin: 0 }}>図の値を計算できませんでした：{computeErr}</div>}
+          {!res && !computeErr && <div className="muted small">計算中…</div>}
+          {cur.finished && saved && fresh && (diff.length > 0 ? (
             <div className="snap-warn small">
               <div><strong>完成形として保存したとき（{SAVED_AT(cur.saved_at)}）から値が変わっています。</strong>計算の再実行や log の取り直しで、同じ名前の計算の値が変わったためです。</div>
               <ul>{diff.map((d, k) => <li key={k}>{d}</li>)}</ul>
-              <button type="button" onClick={finish}>今の値で保存し直す</button>
+              <button type="button" onClick={() => finish()}>今の値で保存し直す</button>
             </div>
           ) : (
             <div className="muted small">完成形として保存したときの値と同じです。</div>
@@ -533,7 +549,7 @@ export default function ComparePage({ onOpenCalc, incoming, onIncomingUsed, fold
         <section className="card">
           <div className="card-head">
             <h2>スピン状態の比較</h2>
-            <span className="muted small">同じ組成・電荷・条件の一重項と三重項（電子エネルギー）</span>
+            <span className="muted small">同じ組成・電荷・条件で、構造がいちばん近い一重項と三重項（電子エネルギー）</span>
           </div>
           <div className="table-wrap">
             <table>
@@ -553,7 +569,8 @@ export default function ComparePage({ onOpenCalc, incoming, onIncomingUsed, fold
                       <div><span className={`pill tiny ${STATUS[p.high.status]?.cls}`} style={{ marginLeft: 0 }}>{statusLabel(p.high.status)}</span>
                         {p.high.s2 !== null && <span className="muted"> 〈S²〉 {p.high.s2?.toFixed(3)}{p.high.s2_after !== null ? ` → ${p.high.s2_after?.toFixed(3)}` : ""}</span>}</div>
                     </td>
-                    <td className={`num mono ${p.provisional ? "warn-text" : ""}`}>{p.provisional ? "暫定 " : ""}{KCAL(p.delta)} kcal/mol</td>
+                    <td className={`num mono ${p.provisional || p.differs ? "warn-text" : ""}`}>{p.provisional ? "暫定 " : ""}{KCAL(p.delta)} kcal/mol
+                      {p.differs && <div className="small" title="2 つの構造で、結合している原子の組が違います。同じ組成の別の異性体を比べているかもしれません">結合のつながり方が違う</div>}</td>
                   </tr>
                 ))}
                 {spin.length === 0 && <tr><td colSpan={4} className="muted small">同じ条件の一重項・三重項の組はまだありません</td></tr>}

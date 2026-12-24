@@ -1,25 +1,40 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, CalcDetail, Group } from "../api";
 import { bytes, charge, duration, EDGE_LABEL, gaussianDate, hartree, jobKind, minus, MULT, prettyBasis, STATUS, statusLabel } from "../format";
 import BondTable from "./BondTable";
 import FchkPanel from "./FchkPanel";
 import OptChart from "./OptChart";
 import Viewer3D from "./Viewer3D";
+import { useAutoSave } from "../autosave";
 
 type Props = {
   calcId: number;
+  /** 再スキャンなどで計算が変わるたびに増える番号（値を読み直す） */
+  rev: number;
   groups: Group[];
   onSelect: (id: number, groupId?: number) => void;
   onChanged: (groupId?: number) => void;
 };
 
-export default function DetailPanel({ calcId, groups, onSelect, onChanged }: Props) {
+function Memo({ calcKey, initial }: { calcKey: string; initial: string }) {
+  const { value, setValue, flush, state } = useAutoSave(initial, (text) => api.saveNote("calc", calcKey, text));
+  return (
+    <section className="pad">
+      <label className="label" htmlFor="memo">
+        メモ {state.error ? <span className="warn-text">保存できませんでした（{state.error}）</span> : state.saved && <span className="ok-text">保存しました</span>}
+      </label>
+      <textarea id="memo" rows={3} value={value} placeholder="この計算について気づいたこと（索引の DB に保存。フォルダには書きません）"
+        onChange={(e) => setValue(e.target.value)} onBlur={flush} />
+    </section>
+  );
+}
+
+export default function DetailPanel({ calcId, rev, groups, onSelect, onChanged }: Props) {
   const [d, setD] = useState<CalcDetail | null>(null);
   const [err, setErr] = useState<string | null>(null);
-  const [memo, setMemo] = useState("");
-  const [saved, setSaved] = useState<string | null>(null);
   const [moveTo, setMoveTo] = useState("");
   const [picks, setPicks] = useState<number[]>([]);
+  const shown = useRef<number | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -28,35 +43,37 @@ export default function DetailPanel({ calcId, groups, onSelect, onChanged }: Pro
       .calc(calcId)
       .then((x) => {
         if (!alive) return;
-        setD(x);
-        setPicks([]);
-        setMemo(x.memo || "");
-        setSaved(null);
+        // 読み直しても構造や軌道が同じなら前のものを使う（3D の向きや、見ている軌道が元に戻らないように）
+        const keep = <T,>(a: T | undefined, b: T): T => (JSON.stringify(a) === JSON.stringify(b) ? a! : b);
+        setD((old) => (old?.id === x.id ? { ...x, structure: keep(old.structure, x.structure), cubes: keep(old.cubes, x.cubes) } : x));
+        if (shown.current !== calcId) {
+          setPicks([]);
+          setMoveTo("");
+        }
+        shown.current = calcId;
       })
-      .catch((e) => alive && setErr(String(e)));
+      .catch((e) => alive && setErr(String((e as Error)?.message || e)));
     return () => {
       alive = false;
     };
-  }, [calcId]);
+  }, [calcId, rev]);
 
-  if (err) return <aside className="card detail" data-tour="detail"><p className="pad">読み込めませんでした：{err}</p></aside>;
+  if (err) return <aside className="card detail" data-tour="detail"><p className="pad">この計算を表示できませんでした：{err}</p></aside>;
   if (!d) return <aside className="card detail" data-tour="detail"><p className="pad muted">読み込み中…</p></aside>;
 
   const st = STATUS[d.status] || STATUS.no_log;
   const fin = gaussianDate(d.finished_at);
-  const saveMemo = async () => {
-    if (memo === (d.memo || "")) return;
-    await api.saveNote("calc", d.key, memo);
-    setD({ ...d, memo });
-    setSaved("保存しました");
-    setTimeout(() => setSaved(null), 1500);
-  };
+  const fail = (e: unknown) => alert("変更できませんでした：" + String((e as Error)?.message || e));
   const decide = async (p: { key: string; kind: string }, decision: "confirmed" | "rejected") => {
-    await api.edgeDecision(p.key, d.key, p.kind, decision);
-    onChanged(d.group_id);
-    setD(await api.calc(calcId).catch(() => d));
+    try {
+      await api.edgeDecision(p.key, d.key, p.kind, decision);
+      onChanged(d.group_id);
+    } catch (e) {
+      fail(e);
+    }
   };
-  const move = async () => {
+  const move = () => moveCalc().catch(fail);
+  const moveCalc = async () => {
     if (!moveTo) return;
     let r;
     if (moveTo === "__new__") {
@@ -79,7 +96,6 @@ export default function DetailPanel({ calcId, groups, onSelect, onChanged }: Pro
     onSelect(calcId, r.group_id);
   };
 
-  const scfType = d.route ? "" : "";
   const nBq = d.detail?.n_bq || 0;
   return (
     <aside className="card detail" data-tour="detail">
@@ -91,7 +107,7 @@ export default function DetailPanel({ calcId, groups, onSelect, onChanged }: Pro
       </div>
 
       <Viewer3D atoms={d.structure} cubes={d.cubes} source={d.structure_source} title={d.display_name} picks={picks} onPicks={setPicks}
-        fchk={(() => { const f = d.files.find((x: { role: string }) => x.role === "fchk"); return f ? { file_id: f.id, size: f.size, name: f.name } : null; })()} />
+        fchk={(() => { const f = d.files.find((x: { role: string }) => x.role === "fchk"); return f ? { file_id: f.id, size: f.size, mtime: f.mtime, name: f.name } : null; })()} />
 
       <section className="pad">
         <div className="label">自動要約</div>
@@ -243,7 +259,7 @@ export default function DetailPanel({ calcId, groups, onSelect, onChanged }: Pro
                   {p.converged ? "" : "（停止）"}
                 </span>
               ))}{" "}
-              Å
+              {/^[AD]/.test(d.scan_points[0].coord_label || "") ? "°" : "Å"}
             </dd>
           </>
         )}
@@ -319,7 +335,7 @@ export default function DetailPanel({ calcId, groups, onSelect, onChanged }: Pro
         </dd>
       </dl>
 
-      {d.detail?.program === "orca" && <FchkPanel calcId={d.id} />}
+      {d.detail?.program === "orca" && <FchkPanel key={d.id} calcId={d.id} />}
 
       {d.opt_steps.length > 0 && (
         <section className="pad">
@@ -335,13 +351,7 @@ export default function DetailPanel({ calcId, groups, onSelect, onChanged }: Pro
         </section>
       )}
 
-      <section className="pad">
-        <label className="label" htmlFor="memo">
-          メモ {saved && <span className="ok-text">{saved}</span>}
-        </label>
-        <textarea id="memo" rows={3} value={memo} placeholder="この計算について気づいたこと（索引の DB に保存。フォルダには書きません）"
-          onChange={(e) => setMemo(e.target.value)} onBlur={saveMemo} />
-      </section>
+      <Memo key={d.key} calcKey={d.key} initial={d.memo || ""} />
       <section className="pad row-wrap">
         <label className="small muted" htmlFor="move">グループを移す</label>
         <select id="move" value={moveTo} onChange={(e) => setMoveTo(e.target.value)}>
@@ -354,7 +364,6 @@ export default function DetailPanel({ calcId, groups, onSelect, onChanged }: Pro
         <button type="button" onClick={move} disabled={!moveTo}>移す</button>
         <span className="muted small mono">{d.key}</span>
       </section>
-      {scfType}
     </aside>
   );
 }
