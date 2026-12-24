@@ -20,10 +20,16 @@ function syncfs(populate) {
   return new Promise((res, rej) => py.FS.syncfs(populate, (e) => (e ? rej(e) : res())));
 }
 
+// Python のエラーは長い traceback の最後の行だけ
+function errText(e) {
+  const lines = String((e && e.message) || e).trim().split("\n");
+  return /^Traceback/.test(lines[0]) ? lines[lines.length - 1] : lines[0];
+}
+
 let saveTimer = null;
 function saveSoon() {
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => syncfs(false).catch(() => {}), 300);
+  saveTimer = setTimeout(() => syncfs(false).catch((e) => post({ type: "unsaved", error: errText(e) })), 300);
 }
 
 let bootPromise = null;
@@ -158,82 +164,90 @@ async function fullHash(file, rs) {
   return hex(await crypto.subtle.digest("SHA-1", rs.readAsArrayBuffer(file)));
 }
 
+// 重複の確認（同じサイズのファイルだけ）。changed は、これから読み直すファイル
+async function findHashes(plan, byPath, rs) {
+  const changed = new Set(plan.parse);
+  const hashes = {};
+  const n = plan.same_size.length;
+  let k = 0;
+  for (const group of plan.same_size) {
+    const say = (p) => post({ type: "progress", stage: "scan", phase: "同じファイルがないか確認中", path: p, pct: 5 + (10 * k) / n, cap: 5 + (10 * (k + 1)) / n });
+    const q = {};
+    for (const p of group) {
+      const known = plan.known_hashes[p];
+      let qh = known && !changed.has(p) ? known[0] : null;
+      if (!qh) {
+        say(p);
+        try {
+          qh = await quickHash(byPath.get(p).file, rs);
+        } catch (err) {
+          continue;
+        }
+        hashes[p] = [qh, null];
+      }
+      (q[qh] = q[qh] || []).push(p);
+    }
+    for (const same of Object.values(q)) {
+      if (same.length < 2) continue;
+      for (const p of same) {
+        const known = plan.known_hashes[p];
+        if (known && known[1] && !changed.has(p) && !hashes[p]) continue;
+        say(p);
+        let fh;
+        try {
+          fh = await fullHash(byPath.get(p).file, rs);
+        } catch (err) {
+          continue;
+        }
+        hashes[p] = [hashes[p] ? hashes[p][0] : known ? known[0] : null, fh];
+      }
+    }
+    k++;
+  }
+  return hashes;
+}
+
 async function doScan({ entries }) {
   const t0 = Date.now();
   const rs = new FileReaderSync();
   const byPath = new Map(entries.map((e) => [e.path, e]));
   const meta = JSON.stringify(entries.map((e) => ({ path: e.path, size: e.size, mtime: e.mtime })));
   const plan = JSON.parse(web.plan_json(meta));
-  const written = [];
+  const hashes = await findHashes(plan, byPath, rs);
+
+  // 読むファイルは 1 つずつメモリに置いて、読み終わったらすぐ片づける（全部をいちどに置くと、log が何 GB もあるフォルダで足りなくなる）
+  const n = plan.parse.length;
   const unreadable = [];
-  try {
-    plan.parse.forEach((p, i) => {
-      post({ type: "progress", stage: "scan", phase: "ファイルを読み込み中", i, n: plan.parse.length, path: p, pct: 5 + (80 * i) / Math.max(1, plan.parse.length), cap: 5 + (80 * (i + 1)) / Math.max(1, plan.parse.length) });
-      const e = byPath.get(p);
-      const ext = (p.match(/\.[^./]+$/) || [""])[0].toLowerCase();
-      const full = "/data/" + p;
-      mkdirs(full);
-      let data;
-      try {
-        data = readPart(e.file, ext, rs);
-      } catch (err) {
-        // 読めないファイルは飛ばす（索引には「読めなかったファイル」として残る）
-        unreadable.push(p);
-        return;
-      }
-      py.FS.writeFile(full, data);
-      written.push(full);
-    });
-    // 重複の確認（同じサイズのファイルだけ）
-    const changed = new Set(plan.parse);
-    const hashes = {};
-    for (const group of plan.same_size) {
-      const q = {};
-      for (const p of group) {
-        const known = plan.known_hashes[p];
-        let qh = known && !changed.has(p) ? known[0] : null;
-        if (!qh) {
-          post({ type: "progress", stage: "scan", phase: "同じファイルがないか確認中", path: p, pct: 86, cap: 90 });
-          try {
-            qh = await quickHash(byPath.get(p).file, rs);
-          } catch (err) {
-            continue;
-          }
-          hashes[p] = [qh, null];
-        }
-        (q[qh] = q[qh] || []).push(p);
-      }
-      for (const same of Object.values(q)) {
-        if (same.length < 2) continue;
-        for (const p of same) {
-          const known = plan.known_hashes[p];
-          if (known && known[1] && !changed.has(p) && !hashes[p]) continue;
-          post({ type: "progress", stage: "scan", phase: "同じファイルがないか確認中", path: p, pct: 88, cap: 90 });
-          let fh;
-          try {
-            fh = await fullHash(byPath.get(p).file, rs);
-          } catch (err) {
-            continue;
-          }
-          hashes[p] = [hashes[p] ? hashes[p][0] : known ? known[0] : null, fh];
-        }
-      }
+  let i = 0;
+  const summing = () => post({ type: "progress", stage: "scan", phase: "計算をまとめています…", pct: 92, cap: 99 });
+  const provide = (p) => {
+    const at = (k) => 15 + (77 * k) / n;
+    post({ type: "progress", stage: "scan", phase: "ファイルを読み込み中", i, n, path: p, pct: at(i), cap: at(i + 1) });
+    i++;
+    const ext = (p.match(/\.[^./]+$/) || [""])[0].toLowerCase();
+    const full = "/data/" + p;
+    mkdirs(full);
+    try {
+      py.FS.writeFile(full, readPart(byPath.get(p).file, ext, rs), { canOwn: true });
+    } catch (err) {
+      unreadable.push(p); // 読めないファイルは飛ばす（索引には「読めなかったファイル」として残り、次の再スキャンで読み直す）
+      throw err;
     }
-    post({ type: "progress", stage: "scan", phase: "計算をまとめています…", pct: 90, cap: 99 });
-    const stats = JSON.parse(web.scan_json(meta, JSON.stringify(hashes)));
-    stats.elapsed_s = Math.round((Date.now() - t0) / 10) / 100;
-    stats.unreadable = unreadable;
-    await syncfs(false);
-    return stats;
-  } finally {
-    for (const f of written) {
-      try {
-        py.FS.unlink(f);
-      } catch {
-        /* ignore */
-      }
+  };
+  const release = (p) => {
+    try {
+      py.FS.unlink("/data/" + p);
+    } catch {
+      /* 置けなかったファイル */
     }
-  }
+    if (i >= n) summing();
+  };
+  if (!n) summing();
+  const stats = JSON.parse(web.scan_json(meta, JSON.stringify(hashes), provide, release));
+  stats.elapsed_s = Math.round((Date.now() - t0) / 10) / 100;
+  stats.unreadable = unreadable;
+  await syncfs(false);
+  return stats;
 }
 
 // ORCA の molden → .fchk。numpy と IOData は変換のときだけ読み込む（約 15 MB。2 回目からはブラウザのキャッシュ）
@@ -289,6 +303,6 @@ self.onmessage = async (ev) => {
     else throw new Error("unknown " + type);
     post({ id, ok: true, result });
   } catch (e) {
-    post({ id, ok: false, error: String((e && e.message) || e) });
+    post({ id, ok: false, error: errText(e) });
   }
 };

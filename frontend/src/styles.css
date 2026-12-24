@@ -39,6 +39,8 @@ textarea { width: 100%; border: 1px solid #d6d6d0; border-radius: 6px; padding: 
 .pad { padding: 0 16px 12px; }
 .col { display: flex; flex-direction: column; gap: 8px; padding-top: 12px; }
 .row-wrap { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.field { display: inline-flex; align-items: center; gap: 8px; }
+.field label { white-space: nowrap; }
 .sr { position: absolute; left: -9999px; }
 .label { font-size: 12px; color: var(--muted); font-weight: 600; margin-bottom: 6px; display: block; }
 .warn-text { color: var(--part); }
@@ -345,7 +347,8 @@ button.linklike:hover { text-decoration: underline; }
 .label-actions button { height: 28px; font-size: 12px; }
 /* 長い名前は「…」で切らずに折り返す */
 .folder-table th { white-space: normal; overflow: visible; }
-.folder-table td.name, .folder-table tr.folder-sec td { white-space: normal; overflow: visible; }
+.folder-table td.name, .folder-table td.fold, .folder-table tr.folder-sec td { white-space: normal; overflow: visible; }
+.folder-table .nowrap { white-space: nowrap; }
 .folder-table .name-in { display: flex; align-items: flex-start; gap: 4px; }
 .folder-table .name-txt { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
 .folder-table tr.folder-sec .label-btn { font-weight: 400; }

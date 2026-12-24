@@ -1,6 +1,6 @@
 """ブラウザ版（Pyodide）の入口。frontend/public/kn-worker.js から呼ばれる。
 
-ブラウザ版では、選んだフォルダのファイルは JS がその場で読み、パースが要るものだけ
+ブラウザ版では、選んだフォルダのファイルは JS がその場で読み、パースが要るものだけ 1 つずつ
 Pyodide のメモリ上（/data）に一時的に置く。索引は /persist（ブラウザの IndexedDB）に保存する。
 どのファイルもネットワークには送らない。
 """
@@ -59,12 +59,19 @@ def plan_json(entries_json: str) -> str:
     return json.dumps(plan(_st.conn, _entries(entries_json)))
 
 
-def scan_json(entries_json: str, hashes_json: str) -> str:
+def scan_json(entries_json: str, hashes_json: str, provide=None, release=None) -> str:
+    """provide(path)・release(path) は JS の関数：読むファイルを /data に置く・片づける。"""
     hashes = {k: tuple(v) for k, v in json.loads(hashes_json).items()}
+
+    def put(path: str) -> None:
+        try:
+            provide(path)
+        except Exception as e:  # JS 側の失敗（ファイルが使用中・移動されたなど）は、パーサの失敗と区別する
+            raise OSError(f"読めませんでした（{str(e).splitlines()[0] if str(e) else type(e).__name__}）") from None
     _st.scanning = True
     _st.last_error = None
     try:
-        stats = scan(_st.conn, DATA, found=_entries(entries_json), hashes=hashes)
+        stats = scan(_st.conn, DATA, found=_entries(entries_json), hashes=hashes, provide=put if provide else None, release=release)
     except Exception as e:
         _st.last_error = f"{type(e).__name__}: {e}"
         raise

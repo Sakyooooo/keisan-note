@@ -93,7 +93,9 @@ def status_text(status: str, error_link: int | None) -> str:
 
 
 def build_summary(c: dict, group_name: str | None, parents: list[tuple[str, str]]) -> str:
-    who = group_name or c["name"]
+    """group_name はユーザーが確定したグループの名前（分子名）。なければ None"""
+    who = c["name"]
+    mol = f"{group_name}、" if group_name and group_name != who else ""
     method = pretty_method(c.get("method"))
     mb = main_basis(c.get("basis_map"), c.get("ecp_map"))
     level = f"{method}/{pretty_basis(mb) if mb else '?'}"
@@ -101,7 +103,7 @@ def build_summary(c: dict, group_name: str | None, parents: list[tuple[str, str]
     if et:
         level += f"（{et}）"
     disp = c.get("dispersion") or "分散補正なし"
-    s = (f"{who}（電荷 {charge_text(c.get('charge'))}・{mult_name(c.get('multiplicity'))}）を {level}、"
+    s = (f"{who}（{mol}電荷 {charge_text(c.get('charge'))}・{mult_name(c.get('multiplicity'))}）を {level}、"
          f"{solvent_text(c.get('solvent_model'), c.get('solvent'))}、{disp} で{job_text(c.get('job_types') or [], c.get('n_bq', 0))}。")
     if parents:
         s += "、".join(EDGE_JA.get(kind, "{p} の子").format(p=p) for p, kind in parents) + "。"
@@ -113,7 +115,8 @@ def build_summary(c: dict, group_name: str | None, parents: list[tuple[str, str]
         if c["n_imag"] == 0:
             s += "虚振動なし。"
         else:
-            s += f"虚振動 {c['n_imag']}（最小 {c['lowest_freq']:.2f} cm⁻¹）。"
+            low = c.get("lowest_freq")
+            s += f"虚振動 {c['n_imag']}" + (f"（最小 {low:.2f} cm⁻¹）。" if low is not None else "。")
             if "ts" not in jt:
                 s += "安定構造としては要確認。"
     elif "freq" in jt:

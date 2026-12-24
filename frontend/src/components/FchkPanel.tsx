@@ -14,16 +14,13 @@ export default function FchkPanel({ calcId }: { calcId: number }) {
 
   const load = () => api.fchkInfo(calcId).then(setInfo).catch((e) => setErr(String(e.message || e)));
   useEffect(() => {
-    setInfo(null);
-    setRes(null);
-    setErr(null);
     load();
     api.settings().then((s) => setPaths({ orca_2mkl_path: s.orca_2mkl_path || "", multiwfn_path: s.multiwfn_path || "", fchk_out_dir: s.fchk_out_dir || "" })).catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [calcId]);
 
   const [webBusy, setWebBusy] = useState<string | null>(null);
-  if (err) return null;
+  if (err) return <section className="pad small warn-text">.fchk への変換の情報を読めませんでした：{err}</section>;
   if (!info) return null;
 
   /** ブラウザ版：molden をこのブラウザの中で .fchk にして、ダウンロードする（計算フォルダには書かない） */
@@ -68,9 +65,13 @@ export default function FchkPanel({ calcId }: { calcId: number }) {
     }
   };
   const save = async () => {
-    await api.saveSettings(paths);
-    setShowSet(false);
-    await load();
+    try {
+      await api.saveSettings(paths);
+      setShowSet(false);
+      await load();
+    } catch (e) {
+      alert("設定を保存できませんでした：" + String((e as Error).message || e));
+    }
   };
 
   return (

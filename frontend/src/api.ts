@@ -7,6 +7,7 @@ export type Status = {
   exts: Record<string, number>;
   last_scan: { elapsed_s: number; finished_at: number; n_parsed: number } | null;
   scanning: boolean;
+  progress?: { i: number; n: number; path: string } | null;
   parse_errors: { path: string; parse_error: string }[];
   last_error: string | null;
   todo: { squid_log: number; incomplete: number; error: number; cleanup: number; parse_errors: number };
@@ -102,7 +103,7 @@ export type CalcDetail = CalcRow & {
   n_freq: number;
   strongest_ir: { freq: number; ir_intensity: number } | null;
   nics: { atom_index: number; iso: number; aniso: number; zz: number | null }[];
-  cubes: { file_id: number; name: string; mo: number | null; label: string; short?: string; spin?: string | null; somo?: boolean; size: number }[];
+  cubes: { file_id: number; name: string; mo: number | null; label: string; short?: string; spin?: string | null; somo?: boolean; size: number; mtime?: number }[];
   cautions: string[];
   group: Group | null;
 };
@@ -212,6 +213,8 @@ export type FinishedCheckItem = {
 export type FinishedCheck = { items: FinishedCheckItem[]; n_finished: number; n_match: number; n_states: number; n_agree: number };
 export type SpinPair = {
   group: string; formula: string; charge: number; method: string; basis: string; delta: number; provisional: boolean; has_g: boolean;
+  /** 2 つの構造で結合のつながり方が違う（別の異性体かもしれない） */
+  differs?: boolean;
   low: { id: number; name: string; mult: number; status: string; s2: number | null; s2_after: number | null };
   high: { id: number; name: string; mult: number; status: string; s2: number | null; s2_after: number | null };
 };
@@ -233,9 +236,20 @@ async function req<T>(method: string, url: string, body?: unknown): Promise<T> {
     if (r.status !== 200) throw new Error(r.detail || String(r.status));
     return (r.text !== undefined ? r.text : r.body) as T;
   }
-  const res = await fetch(url, body === undefined ? { method } : {
+  const res = await fetchOk(url, body === undefined ? { method } : {
     method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
   });
+  return res.json();
+}
+
+/** ローカル版のサーバーに聞く。つながらない・失敗したときは、画面に出せる言葉の Error にする */
+async function fetchOk(url: string, init?: RequestInit): Promise<Response> {
+  let res: Response;
+  try {
+    res = await fetch(url, init);
+  } catch {
+    throw new Error("計算ノートの本体につながりません。keisan-note.bat の黒い画面が閉じていないか確認してください");
+  }
   if (!res.ok) {
     let msg = `${res.status}`;
     try {
@@ -246,7 +260,7 @@ async function req<T>(method: string, url: string, body?: unknown): Promise<T> {
     }
     throw new Error(msg);
   }
-  return res.json();
+  return res;
 }
 
 const get = <T>(url: string) => req<T>("GET", url);
@@ -255,12 +269,20 @@ const put = <T = unknown>(url: string, body: unknown) => req<T>("PUT", url, body
 
 export const api = {
   status: () => get<Status>("/api/status"),
-  rescan: async () => {
+  /** onProgress には、読み直しているファイルの番号と全体の数を知らせる */
+  rescan: async (onProgress?: (i: number, n: number) => void): Promise<{ ok: boolean; message?: string }> => {
     if (IS_WEB) {
-      await webRescan();
+      await webRescan((p) => p.n && onProgress?.((p.i ?? 0) + 1, p.n));
       return { ok: true };
     }
-    return post<{ ok: boolean; message?: string }>("/api/rescan", {});
+    const t = setInterval(() => {
+      api.status().then((s) => s.scanning && s.progress && onProgress?.(s.progress.i + 1, s.progress.n)).catch(() => {});
+    }, 700);
+    try {
+      return await post<{ ok: boolean; message?: string }>("/api/rescan", {});
+    } finally {
+      clearInterval(t);
+    }
   },
   groups: () => get<Group[]>("/api/groups"),
   orbitals: () => get<OrbitalCalc[]>("/api/orbitals"),
@@ -297,7 +319,7 @@ export const api = {
   rawRange: async (fileId: number, start: number, end: number): Promise<Uint8Array> =>
     IS_WEB
       ? readFileRange(fileId, start, end)
-      : new Uint8Array(await (await fetch(`/api/files/${fileId}/raw?start=${start}&end=${end}`)).arrayBuffer()),
+      : new Uint8Array(await (await fetchOk(`/api/files/${fileId}/raw?start=${start}&end=${end}`)).arrayBuffer()),
   /** ファイル全体を読む（読んだ割合を onProgress に 0〜1 で知らせる）。 */
   rawTextProgress: async (fileId: number, size: number, onProgress: (p: number) => void): Promise<string> => {
     const CH = 8 * 1024 * 1024;
@@ -310,7 +332,7 @@ export const api = {
       }
       return out + dec.decode();
     }
-    const res = await fetch(`/api/files/${fileId}/raw`);
+    const res = await fetchOk(`/api/files/${fileId}/raw`);
     if (!res.body) return res.text();
     const rd = res.body.getReader();
     let got = 0;
@@ -323,5 +345,5 @@ export const api = {
     }
     return out + dec.decode();
   },
-  rawText: async (fileId: number) => (IS_WEB ? readFileText(fileId) : (await fetch(`/api/files/${fileId}/raw`)).text()),
+  rawText: async (fileId: number) => (IS_WEB ? readFileText(fileId) : (await fetchOk(`/api/files/${fileId}/raw`)).text()),
 };

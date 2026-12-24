@@ -60,7 +60,7 @@ export default function BondTable({ atoms, picks, onPick }: { atoms: Atom[]; pic
         </table>
         {all.length === 0 && <p className="muted small">当てはまる結合がありません</p>}
       </details>
-      <p className="muted small">金属–原子は共有結合半径の和の 1.15 倍までを配位、1.3 倍までを弱い接触としています（W–C なら 2.74 Å / 3.09 Å）。</p>
+      {metals.length > 0 && <p className="muted small">金属–原子は共有結合半径の和の 1.15 倍までを配位、1.3 倍までを弱い接触としています（W–C なら 2.74 Å / 3.09 Å）。</p>}
     </section>
   );
 }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, DiagramSpec, FolderData, Group, GroupDetail, OrbitalCalc, Status } from "./api";
 import { bytes, dateFromEpoch } from "./format";
 import DetailPanel from "./components/DetailPanel";
@@ -10,13 +10,16 @@ import ScreeningPage from "./components/ScreeningPage";
 import Tour, { TOUR_KEY, TOUR_STEPS } from "./components/Tour";
 import LabelEdit, { MarkDot } from "./components/LabelEdit";
 import { labelId, useLabels } from "./labels";
+import { useAutoSave } from "./autosave";
+import { webNotice } from "./web/host";
 
-type View = "lineage" | "todo" | "compare" | "screen";
+const VIEWS = ["lineage", "todo", "compare", "screen"] as const;
+type View = (typeof VIEWS)[number];
 
 function readHash() {
   const h = new URLSearchParams(location.hash.slice(1));
   return {
-    view: (h.get("v") as View) || "lineage",
+    view: VIEWS.find((v) => v === h.get("v")) || "lineage",
     group: h.get("g") ? Number(h.get("g")) : null,
     calc: h.get("c") ? Number(h.get("c")) : null,
     folder: h.get("f"),
@@ -47,10 +50,14 @@ export default function App() {
   const [groupId, setGroupId] = useState<number | null>(init.group);
   const [gd, setGd] = useState<GroupDetail | null>(null);
   const [calcId, setCalcId] = useState<number | null>(init.calc);
-  const [scanning, setScanning] = useState(false);
+  const [scanning, setScanning] = useState<string | null>(null); // 再スキャン中に、ボタンに出す文字
+  // 再スキャンや、グループ・系譜の変更で計算が変わるたびに増やす番号。開いている画面は、これが変わったら値を読み直す
+  const [rev, setRev] = useState(0);
   const [q, setQ] = useState("");
-  const [hits, setHits] = useState<{ id: number; display_name: string; group_id: number; status: string }[]>([]);
-  const [folderNote, setFolderNote] = useState("");
+  const [hits, setHits] = useState<{ id: number; display_name: string; group_id: number; status: string }[] | null>(null);
+  const note = useAutoSave("", (text) => api.saveNote("folder", "root", text));
+  const [noteReady, setNoteReady] = useState(false); // 前に書いたメモを読むまでは書けないようにする（知らずに上書きしないため）
+  const [notice, setNotice] = useState<string | null>(null);
   const [orbs, setOrbs] = useState<OrbitalCalc[]>([]);
   const [err, setErr] = useState<string | null>(null);
   const [tour, setTour] = useState(false);
@@ -63,13 +70,31 @@ export default function App() {
   // フォルダの「比較」から開いたとき：そのフォルダで作れる図だけを提案する
   const [compareDir, setCompareDir] = useState<string | null>(null);
 
+  // 続けて別のものを開いたとき、あとから返ってきた前の結果で上書きしないための番号
+  const reqG = useRef(0);
+  const reqF = useRef(0);
+  const fail = (e: unknown) => setErr(String((e as Error)?.message || e));
+
   const loadFolder = useCallback(async (dir: string) => {
+    const n = ++reqF.current;
     setFloading(true);
     try {
       const d = await api.folder(dir);
-      setFdata(d);
+      if (n === reqF.current) setFdata(d);
+    } catch (e) {
+      fail(e);
     } finally {
-      setFloading(false);
+      if (n === reqF.current) setFloading(false);
+    }
+  }, []);
+
+  const loadGroup = useCallback(async (id: number) => {
+    const n = ++reqG.current;
+    try {
+      const d = await api.group(id);
+      if (n === reqG.current) setGd(d);
+    } catch (e) {
+      fail(e);
     }
   }, []);
 
@@ -79,10 +104,12 @@ export default function App() {
       setStatus(s);
       setOrbs(os);
       setGroups(gs);
+      const has = (id: number | null | undefined) => gs.some((g) => g.id === id);
       const want = preferGroup ?? groupId;
-      const gid = gs.find((g) => g.id === want)?.id ?? gs.slice().sort((a, b) => b.n - a.n)[0]?.id ?? null;
+      const gid = has(want) ? want! : gs.slice().sort((a, b) => b.n - a.n)[0]?.id ?? null;
       setGroupId(gid);
-      if (gid !== null) setGd(await api.group(gid));
+      setOpenG((o) => (o === null ? null : has(preferGroup) ? preferGroup! : has(o) ? o : null));
+      if (gid !== null) await loadGroup(gid);
       // フォルダ：今のフォルダがまだあればそれ、なければ開いている分子のフォルダ
       const dirs = new Set(gs.map((g) => g.folder ?? ""));
       const dir = folder !== null && dirs.has(folder) ? folder : gs.find((g) => g.id === gid)?.folder ?? [...dirs].sort()[0] ?? null;
@@ -90,13 +117,22 @@ export default function App() {
       if (dir !== null) await loadFolder(dir);
       setErr(null);
     } catch (e) {
-      setErr(String(e));
+      fail(e);
     }
-  }, [groupId, folder, loadFolder]);
+  }, [groupId, folder, loadFolder, loadGroup]);
+  /** 計算が変わったあと：一覧を読み直し、開いている画面にも読み直してもらう */
+  const reload = async (preferGroup?: number | null) => {
+    setRev((n) => n + 1);
+    await loadAll(preferGroup);
+  };
 
   useEffect(() => {
     loadAll(init.group);
-    api.notes("folder").then((ns) => setFolderNote(ns.find((n) => n.target_id === "root")?.text || ""));
+    api.notes("folder").then((ns) => {
+      note.load(ns.find((n) => n.target_id === "root")?.text || "");
+      setNoteReady(true);
+    }).catch(fail);
+    return webNotice(setNotice);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -128,7 +164,7 @@ export default function App() {
     }
     setOpenG(id);
     setGroupId(id);
-    setGd(await api.group(id));
+    await loadGroup(id);
   };
 
   const openCalc = async (id: number, gid?: number) => {
@@ -136,8 +172,11 @@ export default function App() {
     setCalcId(id);
     let g = gid;
     if (g === undefined) {
-      const c = await api.calc(id);
-      g = c.group_id;
+      try {
+        g = (await api.calc(id)).group_id;
+      } catch {
+        return; // 詳細の欄に「表示できませんでした」と出る
+      }
     }
     // その計算の分子があるフォルダを開き、系譜を広げる
     const dir = groups.find((x) => x.id === g)?.folder;
@@ -148,27 +187,34 @@ export default function App() {
     setOpenG(g);
     if (g !== groupId || !gd) {
       setGroupId(g);
-      setGd(await api.group(g));
+      await loadGroup(g);
     }
   };
 
   const rescan = async () => {
-    setScanning(true);
+    setScanning("スキャン中…");
     try {
-      await api.rescan();
-      await loadAll();
+      const r = await api.rescan((i, n) => setScanning(`スキャン中… ${i} / ${n}`));
+      if (!r.ok) throw new Error(r.message || "再スキャンできませんでした");
+      await reload();
+    } catch (e) {
+      setErr("再スキャンできませんでした。前に読み込んだ内容を表示しています：" + String((e as Error)?.message || e));
     } finally {
-      setScanning(false);
+      setScanning(null);
     }
   };
 
   useEffect(() => {
     if (!q.trim()) {
-      setHits([]);
+      setHits(null);
       return;
     }
-    const t = setTimeout(() => api.search(q.trim()).then(setHits), 200);
-    return () => clearTimeout(t);
+    let live = true;
+    const t = setTimeout(() => api.search(q.trim()).then((h) => live && setHits(h)).catch(fail), 200);
+    return () => {
+      live = false;
+      clearTimeout(t);
+    };
   }, [q]);
 
   // 初めて開いたときだけ、使い方ガイドを出す（データが表示されてから）
@@ -202,7 +248,7 @@ export default function App() {
         {status && (
           <div className="muted small">
             {status.n_files}ファイル ・ {bytes(status.total_size)} ・ log {status.exts[".log"] || 0}件{status.exts[".inp"] ? ` ・ ORCA 入力 ${status.exts[".inp"]}件` : ""}
-            {status.last_scan && ` ・ 最終スキャン ${dateFromEpoch(status.last_scan.finished_at)}（${status.last_scan.elapsed_s} 秒）`}
+            {status.last_scan && ` ・ 最終スキャン ${dateFromEpoch(status.last_scan.finished_at)}（${status.last_scan.n_parsed} 件を読み直し・${status.last_scan.elapsed_s} 秒）`}
           </div>
         )}
         <div className="grow" />
@@ -217,8 +263,9 @@ export default function App() {
         <div className="search" data-tour="search">
           <label htmlFor="q" className="small muted">検索</label>
           <input id="q" type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="計算名・汎関数・基底・メモ・組成式" />
-          {hits.length > 0 && (
+          {hits && (
             <ul className="hits card">
+              {hits.length === 0 && <li className="muted small" style={{ padding: "6px 10px" }}>見つかりません</li>}
               {hits.map((h) => (
                 <li key={h.id}>
                   <button type="button" onClick={() => { setQ(""); openCalc(h.id, h.group_id); }}>
@@ -229,10 +276,11 @@ export default function App() {
             </ul>
           )}
         </div>
-        <button type="button" data-tour="rescan" onClick={rescan} disabled={scanning}>{scanning ? "スキャン中…" : "再スキャン"}</button>
+        <button type="button" data-tour="rescan" onClick={rescan} disabled={!!scanning}>{scanning || "再スキャン"}</button>
         <button type="button" data-tour="help" className="help-btn" onClick={startTour} title="使い方をもう一度見る">使い方</button>
       </header>
-      {err && <div className="note note-err">サーバーに接続できません：{err}。keisan-note が動いているか確認してください。</div>}
+      {err && <div className="note note-err row-wrap">{err}<span className="grow" /><button type="button" className="mini" onClick={() => setErr(null)}>閉じる</button></div>}
+      {notice && <div className="note note-warn">{notice}</div>}
       {status && status.parse_errors.length > 0 && (
         <div className="note note-warn">
           読めなかったファイルが {status.parse_errors.length} 件：
@@ -291,36 +339,36 @@ export default function App() {
               </a>
             </>
           )}
-          <div className="side-label">フォルダのメモ</div>
-          <textarea className="folder-note" rows={4} value={folderNote} placeholder="フォルダ全体のメモ"
-            onChange={(e) => setFolderNote(e.target.value)} onBlur={() => api.saveNote("folder", "root", folderNote)} />
+          <div className="side-label">フォルダのメモ {note.state.error && <span className="warn-text">保存できませんでした</span>}</div>
+          <textarea className="folder-note" rows={4} value={note.value} placeholder={noteReady ? "フォルダ全体のメモ" : "読み込み中…"} disabled={!noteReady} title={note.state.error || undefined}
+            onChange={(e) => note.setValue(e.target.value)} onBlur={note.flush} />
         </nav>
         <main className="main">
           {view === "todo" ? (
-            <TodoPage onOpenCalc={(id) => openCalc(id)} />
+            <TodoPage onOpenCalc={(id) => openCalc(id)} rev={rev} />
           ) : view === "compare" ? (
-            <ComparePage onOpenCalc={(id) => openCalc(id)} incoming={incoming} onIncomingUsed={() => setIncoming(null)}
+            <ComparePage onOpenCalc={(id) => openCalc(id)} rev={rev} incoming={incoming} onIncomingUsed={() => setIncoming(null)}
               folder={compareDir} folderName={compareDir !== null ? labels[labelId.dir(compareDir)]?.name : undefined}
               onClearFolder={() => setCompareDir(null)} />
           ) : view === "screen" ? (
-            <ScreeningPage onOpenCalc={(id) => openCalc(id)}
+            <ScreeningPage onOpenCalc={(id) => openCalc(id)} rev={rev}
               onDiagram={(a) => { setIncoming({ title: a.title, spec: structuredClone(a.spec) }); setView("compare"); }} />
           ) : (
             <div className="split">
               {folder !== null ? (
                 <FolderPanel data={fdata} loading={floading} openId={openG} gd={gd} selected={calcId}
-                  onToggle={toggleGroup} onSelect={(id) => setCalcId(id)} onChanged={(g) => loadAll(g ?? groupId)}
+                  onToggle={toggleGroup} onSelect={(id) => setCalcId(id)} onChanged={(g) => reload(g ?? groupId)}
                   onCompare={() => { setCompareDir(folder); setView("compare"); }}
                   labels={labels} onLabel={saveLabel} />
               ) : gd ? (
                 <LineagePanel key={gd.group.id + ":" + gd.group.name} data={gd} selected={calcId} onSelect={(id) => setCalcId(id)}
-                  onChanged={(g) => loadAll(g ?? groupId)} />
+                  onChanged={(g) => reload(g ?? groupId)} />
               ) : (
                 <section className="card lineage" data-tour="lineage"><p className="pad muted">読み込み中…</p></section>
               )}
               {calcId !== null ? (
-                <DetailPanel calcId={calcId} groups={groups} onSelect={(id, g) => openCalc(id, g)}
-                  onChanged={(g) => loadAll(g ?? groupId)} />
+                <DetailPanel calcId={calcId} rev={rev} groups={groups} onSelect={(id, g) => openCalc(id, g)}
+                  onChanged={(g) => reload(g ?? groupId)} />
               ) : (
                 <aside className="card detail" data-tour="detail">
                   <p className="pad muted">{folder !== null ? "真ん中の一覧で分子を開き、計算を選ぶと" : "左の表から計算を選ぶと"}、3D構造・自動要約・値・ファイルが表示されます。</p>

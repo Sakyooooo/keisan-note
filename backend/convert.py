@@ -138,8 +138,8 @@ def _inside(p: Path, root: Path) -> bool:
 
 
 def convert(root: Path, name: str, gbw: Path | None, molden: Path | None, out_dir: Path, tools: dict,
-            charge: int | None = None) -> dict:
-    """1つの計算を .fchk にする。戻り値：{ok, path, message, log}"""
+            charge: int | None = None, out_name: str | None = None) -> dict:
+    """1つの計算を .fchk にする。out_name は書き出すファイルの名前（拡張子なし、省略すると計算名）。戻り値：{ok, path, message, log}"""
     out_dir = Path(out_dir)
     if _inside(out_dir, root):
         return {"ok": False, "message": "変換先が読み込み中のフォルダの中です。計算フォルダには書き込まないので、別のフォルダを指定してください。"}
@@ -192,7 +192,7 @@ def convert(root: Path, name: str, gbw: Path | None, molden: Path | None, out_di
         if not fch.is_file():
             return {"ok": False, "log": "\n".join(log), "message": ".fchk を作れませんでした。下のログを確認してください。"}
         out_dir.mkdir(parents=True, exist_ok=True)
-        dest = out_dir / f"{name}.fchk"
+        dest = out_dir / f"{out_name or name}.fchk"
         shutil.move(str(fch), dest)
     return {"ok": True, "path": str(dest), "log": "\n".join(log),
             "message": f"{dest.name} を作りました（GaussView で開けます）。" + (note or "")}

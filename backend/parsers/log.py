@@ -23,6 +23,8 @@ _ZZ = re.compile(r"ZZ=\s*(-?[\d.]+)")
 _SCAN_INIT = re.compile(r"!\s+\S+\s+([RADL]\([\d,]+\))\s+(-?[\d.]+)\s+Scan")
 _TEMP = re.compile(r"Temperature\s+(-?[\d.]+)\s+Kelvin\.\s+Pressure\s+(-?[\d.]+)\s+Atm")
 _DATE = re.compile(r"^\s+(\d{1,2}-[A-Za-z]{3}-\d{4})\s*$")
+# MP2・二重混成汎関数・CCSD・CCSD(T) の全エネルギー（SCF Done のあとに別の行で出る）
+_POST_SCF = re.compile(r"(?:EUMP2|^\s*E2\([^)]*\)\s*=\s*\S+\s+E\([^)]*\)|(?<![A-Za-z])E\(CORR\)|CCSD\(T\))\s*=\s*(-?\d+\.\d+)D([+-]\d+)")
 
 # 失敗理由のヒントになるメッセージ（log の中から拾う）
 NOTABLE_MESSAGES = (
@@ -40,8 +42,34 @@ def _is_dashes(line: str) -> bool:
     return len(s) >= 5 and set(s) == {"-"}
 
 
-class _Step(dict):
-    pass
+def _unwrap(lines: list[str], width: int) -> str:
+    """route とタイトルを元の 1 行に戻す。Gaussian は単語の途中でも決まった幅（70 文字）で折り返すので、空白を足さずに
+    つなぐ。行末の空白が消えている行は、幅まで空白を補う。"""
+    if not lines:
+        return ""
+    return "".join(s.ljust(width) for s in lines[:-1]) + lines[-1]
+
+
+def _split_jobs(steps: list[dict]) -> list[list[dict]]:
+    """ステップを、入力に書いた計算ごとにまとめる。opt freq のように Gaussian が自分で続ける計算（guess=tcheck）は前と同じ組"""
+    jobs: list[list[dict]] = []
+    for s in steps:
+        internal = "guess=tcheck" in (s["route"] or "").lower().replace(" ", "")
+        if jobs and (internal or not s["route"]):
+            jobs[-1].append(s)
+        else:
+            jobs.append([s])
+    return jobs
+
+
+def _main_job(jobs: list[list[dict]]) -> int:
+    """この log を代表する計算の番号。--Link1-- で条件の違う計算をつなげたとき、値と条件を取り違えないために決める。
+    G のある計算 → 構造最適化 → 最初の計算の順。"""
+    for want in (lambda s: s["g"] is not None, lambda s: "opt" in parse_route(s["route"] or "")["job_types"]):
+        hits = [i for i, j in enumerate(jobs) if any(want(s) and s["e_scf"] is not None for s in j)]
+        if hits:
+            return hits[-1]
+    return 0
 
 
 def parse_log(path: str | Path) -> dict:
@@ -53,7 +81,10 @@ def parse_log(path: str | Path) -> dict:
 
     def new_step():
         nonlocal step
-        step = {"route": None, "normal": False, "error_link": None, "charge": None, "multiplicity": None}
+        step = {"route": None, "normal": False, "error_link": None, "charge": None, "multiplicity": None,
+                "scf_method": None, "e_scf": None, "g": None,
+                # 軌道エネルギー（占有・空、α・β）と電子数。あとで代表の計算のものを取り出す
+                "_occ": {"Alpha": [], "Beta": []}, "_virt": {"Alpha": [], "Beta": []}}
         steps.append(step)
 
     new_step()
@@ -89,27 +120,21 @@ def parse_log(path: str | Path) -> dict:
     orient_rows: list = []
     last_std = None
     last_inp = None
-    # 軌道エネルギー
-    a_occ: list[float] = []
-    a_virt: list[float] = []
-    b_occ: list[float] = []
-    b_virt: list[float] = []
-    a_block_virt_seen = False
-    b_block_virt_seen = False
+    n_imag_next = None
     # NMR
     nmr_cur = None
     nmr_left = 0
     # scan
     param_table = False
     pending_point = None
-    freq_block = False
-    tail: list[str] = []
     saw_header = False
     n_lines = 0
 
     with open_stream(path) as fh:
         for line in fh:
             n_lines += 1
+            if not line.endswith("\n") and "termination" not in line:
+                break  # 途中で切れた log の最後の行。数字が欠けているかもしれないので使わない
             # --- 進行中のブロック ---
             if orient_kind is not None:
                 if orient_skip > 0:
@@ -131,21 +156,20 @@ def parse_log(path: str | Path) -> dict:
                 continue
             if route_buf is not None:
                 if _is_dashes(line):
-                    route = " ".join(route_buf)
-                    step["route"] = route
+                    step["route"] = _unwrap(route_buf, len(line.strip())).strip()
                     route_buf = None
                     after_route = True
                     prev_dash = True
                 else:
-                    route_buf.append(line.strip())
+                    route_buf.append(line.rstrip("\r\n")[1:])
                 continue
             if title_buf is not None:
                 if _is_dashes(line):
-                    res["title"] = " ".join(title_buf).strip()
+                    res["title"] = _unwrap(title_buf, len(line.strip())).strip()
                     title_buf = None
                     title_done = True
                 else:
-                    title_buf.append(line.strip())
+                    title_buf.append(line.rstrip("\r\n")[1:])
                 continue
             if conv_left > 0:
                 p = line.split()
@@ -189,7 +213,7 @@ def parse_log(path: str | Path) -> dict:
                 if s and not re.match(r"^\d+/", s):
                     after_route = False
             if line.startswith(" #") and prev_dash and step["route"] is None:
-                route_buf = [line.strip()]
+                route_buf = [line.rstrip("\r\n")[1:]]
                 prev_dash = False
                 continue
             prev_dash = _is_dashes(line)
@@ -201,9 +225,15 @@ def parse_log(path: str | Path) -> dict:
             if "SCF Done" in line:
                 m = _SCF.search(line)
                 if m:
-                    res["scf_method"] = m.group(1)
                     last_scf = float(m.group(2))
+                    step["scf_method"], step["e_scf"] = m.group(1), last_scf
                     res["n_scf"] += 1
+                continue
+            if "D+" in line and step["e_scf"] is not None and ("EUMP2 =" in line or line.startswith(" E2(") or "E(CORR)=" in line
+                                                               or "CCSD(T)=" in line):
+                m = _POST_SCF.search(line)
+                if m:
+                    step["e_scf"] = last_scf = round(float(m.group(1)) * 10 ** int(m.group(2)), 10)
                 continue
             if "Converged?" in line and "Threshold" in line:
                 if step["route"] is None or "opt" in step["route"].lower():
@@ -244,20 +274,13 @@ def parse_log(path: str | Path) -> dict:
                 continue
             if "eigenvalues --" in line:
                 vals = [float(x) for x in _FLOAT.findall(line.split("--", 1)[1])]
-                if "Alpha  occ." in line:
-                    if a_block_virt_seen:
-                        a_occ, a_virt, a_block_virt_seen = [], [], False
-                    a_occ.extend(vals)
-                elif "Alpha virt." in line:
-                    a_block_virt_seen = True
-                    a_virt.extend(vals)
-                elif "Beta  occ." in line:
-                    if b_block_virt_seen:
-                        b_occ, b_virt, b_block_virt_seen = [], [], False
-                    b_occ.extend(vals)
-                elif "Beta virt." in line:
-                    b_block_virt_seen = True
-                    b_virt.extend(vals)
+                spin = "Beta" if " Beta " in line else "Alpha"
+                if " occ." in line:
+                    if step["_virt"][spin]:  # 空軌道まで読んだあとの占有軌道は、次の構造の新しい表
+                        step["_occ"][spin], step["_virt"][spin] = [], []
+                    step["_occ"][spin].extend(vals)
+                elif " virt." in line:
+                    step["_virt"][spin].extend(vals)
                 continue
             if "Isotropic =" in line:
                 m = _ISO.match(line)
@@ -278,19 +301,25 @@ def parse_log(path: str | Path) -> dict:
                 continue
             if "Harmonic frequencies (cm**-1)" in line:
                 res["frequencies"], res["ir_intensities"] = [], []
+                res["n_imag"], n_imag_next = n_imag_next, None
                 continue
             if "imaginary frequencies" in line:
                 m = _NIMAG.search(line)
                 if m:
-                    res["n_imag"] = int(m.group(1))
+                    n_imag_next = int(m.group(1))  # この行は「Harmonic frequencies」の前に出る。虚振動がなければ出ない
                 continue
             if "Zero-point correction=" in line:
-                res["zpe"] = float(_FLOAT.findall(line)[0])
+                v = _FLOAT.findall(line)
+                if v:
+                    res["zpe"] = float(v[0])
                 continue
             if "Sum of electronic and thermal" in line:
-                v = float(_FLOAT.findall(line)[-1])
+                v = _FLOAT.findall(line)
+                if not v:
+                    continue
+                v = float(v[-1])
                 if "Free Energies" in line:
-                    res["g"] = v
+                    res["g"] = step["g"] = v
                 elif "Enthalpies" in line:
                     res["h"] = v
                 else:
@@ -304,14 +333,12 @@ def parse_log(path: str | Path) -> dict:
             if "S**2" in line:
                 m = _S2.search(line)
                 if m:
-                    res["s2_before"], res["s2_after"] = float(m.group(1)), float(m.group(2))
+                    step["s2_before"], step["s2_after"] = float(m.group(1)), float(m.group(2))
                 continue
             if "Charge =" in line and "Multiplicity" in line:
                 m = _CHARGE.search(line)
                 if m and step["charge"] is None:
                     step["charge"], step["multiplicity"] = int(m.group(1)), int(m.group(2))
-                    if res["charge"] is None:
-                        res["charge"], res["multiplicity"] = step["charge"], step["multiplicity"]
                 continue
             if "Stoichiometry" in line:
                 p = line.split()
@@ -321,12 +348,12 @@ def parse_log(path: str | Path) -> dict:
             if "NBsUse=" in line:
                 m = re.search(r"NBsUse=\s*(\d+)", line)
                 if m:
-                    res["n_mo"] = int(m.group(1))  # 開殻の cube では β の MO 番号がこの数だけずれる
+                    step["n_mo"] = int(m.group(1))  # 開殻の cube では β の MO 番号がこの数だけずれる
                 continue
             if "alpha electrons" in line and "beta electrons" in line:
                 m = re.search(r"(\d+)\s+alpha electrons\s+(\d+)\s+beta electrons", line)
                 if m:
-                    res["n_alpha"], res["n_beta"] = int(m.group(1)), int(m.group(2))
+                    step["n_alpha"], step["n_beta"] = int(m.group(1)), int(m.group(2))
                 continue
             if res["n_atoms"] is None and "NAtoms=" in line:
                 m = re.search(r"NAtoms=\s*(\d+)", line)
@@ -349,7 +376,8 @@ def parse_log(path: str | Path) -> dict:
                 if m and step["error_link"] is None:
                     step["error_link"] = int(m.group(1))
                     continue
-            if "Link1:" in line and "Proceeding to internal job step" in line:
+            if ("Link1:" in line and "Proceeding to internal job step" in line) or (
+                    "Entering Gaussian System" in line and step["route"] is not None):  # 2 つの log をつなげたファイル（>> など）
                 new_step()
                 prev_dash = False
                 continue
@@ -395,10 +423,23 @@ def parse_log(path: str | Path) -> dict:
     except OSError:
         pass
 
-    if res["e_scf"] is None:
-        res["e_scf"] = last_scf
+    # 代表の計算（--Link1-- で条件の違う計算が続くときは、値も条件もこの計算のものにそろえる）
+    jobs = _split_jobs(steps)
+    res["main_job"] = _main_job(jobs)
+    main = jobs[res["main_job"]]
+    for k in ("e_scf", "scf_method", "charge", "multiplicity", "s2_before", "s2_after", "n_alpha", "n_beta", "n_mo"):
+        res[k] = next((s[k] for s in reversed(main) if s.get(k) is not None), None)
+    occ = next((s for s in reversed(main) if s["_occ"]["Alpha"]), None)
+    if occ:
+        for spin, pre in (("Alpha", ""), ("Beta", "beta_")):
+            o, v = occ["_occ"][spin], occ["_virt"][spin]
+            if o:
+                res["alpha_occ_n" if spin == "Alpha" else "beta_occ_n"] = len(o)
+                res[pre + "homo_energy"] = o[-1]
+            if v:
+                res[pre + "lumo_energy"] = v[0]
     # 終了状態
-    res["steps"] = [{k: v for k, v in s.items()} for s in steps]
+    res["steps"] = [{k: v for k, v in s.items() if not k.startswith("_")} for s in steps]
     n_normal = sum(1 for s in steps if s["normal"])
     err = next((s["error_link"] for s in steps if s["error_link"] is not None), None)
     if err is not None:
@@ -415,14 +456,13 @@ def parse_log(path: str | Path) -> dict:
     res["n_normal"] = n_normal
     res["messages"] = list(messages.values())
 
-    # route（最初のステップ）
-    route = steps[0]["route"] or ""
+    # route（代表の計算）。ジョブの種類は全部のステップから集める
+    route = main[0]["route"] or ""
     rinfo = parse_route(route) if route else {}
     job_types = list(rinfo.get("job_types", []))
-    for s in steps[1:]:
-        if s["route"]:
-            jt = parse_route(s["route"]).get("job_types", [])
-            for j in jt:
+    for s in steps:
+        if s["route"] and s is not main[0]:
+            for j in parse_route(s["route"]).get("job_types", []):
                 if j not in job_types and j != "sp":
                     job_types.append(j)
     if res["scan_label"] and "scan" not in job_types:
@@ -445,25 +485,12 @@ def parse_log(path: str | Path) -> dict:
     else:
         res["formula"] = None
 
-    # 軌道
-    if a_occ:
-        res["alpha_occ_n"] = len(a_occ)
-        res["homo_energy"] = a_occ[-1]
-    if a_virt:
-        res["lumo_energy"] = a_virt[0]
-    if b_occ:
-        res["beta_occ_n"] = len(b_occ)
-        res["beta_homo_energy"] = b_occ[-1]
-    if b_virt:
-        res["beta_lumo_energy"] = b_virt[0]
-
     # 振動
     if res["frequencies"]:
-        if res["n_imag"] is None:
-            res["n_imag"] = sum(1 for f in res["frequencies"] if f < 0)
+        res["n_imag"] = max(res["n_imag"] or 0, sum(1 for f in res["frequencies"] if f < 0))
         res["lowest_freq"] = min(res["frequencies"])
-    else:
-        res["lowest_freq"] = None
+    else:  # 振動数の表の手前で切れた log
+        res["n_imag"], res["lowest_freq"] = n_imag_next if n_imag_next is not None else res["n_imag"], None
 
     for p in res["scan_points"]:
         p.pop("_rows", None)

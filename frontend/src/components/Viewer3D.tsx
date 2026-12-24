@@ -2,12 +2,12 @@ import { useEffect, useRef, useState } from "react";
 import * as $3Dmol from "3dmol";
 import { api, Atom } from "../api";
 import { Fchk, moName } from "../orbital/fchk";
-import { loadFchk, orbitalCube } from "../orbital/compute";
+import { fchkKey, FchkRef, loadFchk, orbitalCube } from "../orbital/compute";
 import { angle, atomName, dihedral, dist } from "./geom";
 import { copyImage, dataUrlToBlob, ISO, NEG_COLOR, POS_COLOR, structureGlb } from "./export3d";
 import { downloadBytes, safeName } from "./glb";
 
-type Cube = { file_id: number; label: string; short?: string; spin?: string | null; somo?: boolean; size: number };
+type Cube = { file_id: number; label: string; short?: string; spin?: string | null; somo?: boolean; size: number; mtime?: number };
 
 function webglProblem(): string | null {
   try {
@@ -26,7 +26,6 @@ function toXyz(atoms: Atom[]) {
 
 const STYLE = { stick: { radius: 0.12, colorscheme: "Jmol" }, sphere: { scale: 0.22, colorscheme: "Jmol" } };
 
-type FchkRef = { file_id: number; size: number; name: string };
 
 const HARTREE_EV = 27.211386;
 
@@ -111,7 +110,17 @@ export default function Viewer3D({ atoms, cubes, source, fchk, title, picks: pic
   const [full, setFull] = useState(false);
   const wrap = useRef<HTMLDivElement>(null);
   const [glError] = useState(() => webglProblem());
-  const cubeCache = useRef<Record<string, string>>({});
+  // 読み込んだ軌道（cube の文字）。1 つが何百 MB にもなるので、新しい 3 つだけ残す。
+  // 「α の 168 番目」のような名前は計算が違っても同じになるので、別の計算の軌道を出さないよう、どのファイルかを鍵に入れる
+  const cubeCache = useRef(new Map<string, string>());
+  const fileKey = fchk ? fchkKey(fchk) : "";
+  const cubeOf = cubes.find((c) => String(c.file_id) === mode);
+  const cubeKey = mode.startsWith("calc:") ? `${mode}@${fileKey}` : `${mode}:${cubeOf?.size}:${cubeOf?.mtime}`;
+  const remember = (data: string) => {
+    const m = cubeCache.current;
+    m.set(cubeKey, data);
+    while (m.size > 3) m.delete(m.keys().next().value!);
+  };
   const [head, setHead] = useState<Fchk | null>(null);
   const [headErr, setHeadErr] = useState<string | null>(null);
 
@@ -121,13 +130,14 @@ export default function Viewer3D({ atoms, cubes, source, fchk, title, picks: pic
     setHeadErr(null);
     if (!fchk) return;
     let off = false;
-    loadFchk(fchk.file_id, fchk.size)
+    loadFchk(fchk)
       .then((f) => !off && (f.unsupported ? setHeadErr(f.unsupported) : setHead(f)))
       .catch((e) => !off && setHeadErr(String((e as Error).message || e)));
     return () => {
       off = true;
     };
-  }, [fchk?.file_id, fchk?.size]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fileKey]);
 
   useEffect(() => {
     setMode("structure");
@@ -172,6 +182,7 @@ export default function Viewer3D({ atoms, cubes, source, fchk, title, picks: pic
       v.setHoverDuration?.(80);
     };
     const draw = async () => {
+      setBusy(null); // 前の表示の読み込みを途中でやめたとき、その表示を残さない
       overlay.current = { shapes: [], labels: [] };
       v.clear();
       if (mode === "structure") {
@@ -189,20 +200,20 @@ export default function Viewer3D({ atoms, cubes, source, fchk, title, picks: pic
             v.addLabel(`Bq${i + 1}`, { position: { x: a.x, y: a.y, z: a.z }, fontSize: 11, backgroundOpacity: 0.6 });
           });
       } else {
-        let data = cubeCache.current[mode];
+        let data = cubeCache.current.get(cubeKey);
         if (!data && mode.startsWith("calc:") && fchk) {
           const [, spin, ks] = mode.split(":");
           setBusy({ text: "fchk を読んでいます", p: null });
-          data = await orbitalCube(fchk.file_id, fchk.size, spin as "alpha" | "beta", Number(ks), title || fchk.name,
+          data = await orbitalCube(fchk, spin as "alpha" | "beta", Number(ks), title || fchk.name,
             (phase, p) => !cancelled && setBusy({ text: phase, p }));
-          cubeCache.current[mode] = data;
+          remember(data);
         } else if (!data) {
           const cube = cubes.find((c) => String(c.file_id) === mode);
           if (!cube) return;
           const label = `${cube.short || cube.label} を読み込み中（${(cube.size / 1024 / 1024).toFixed(0)} MB）`;
           setBusy({ text: label, p: 0 });
           data = await api.rawTextProgress(cube.file_id, cube.size, (p) => !cancelled && setBusy({ text: label, p: 0.95 * p }));
-          cubeCache.current[mode] = data;
+          remember(data);
         }
         if (cancelled) return;
         // 等値面を作るあいだ画面が止まるので、先に「表示を準備中」を出してから描く
@@ -238,7 +249,7 @@ export default function Viewer3D({ atoms, cubes, source, fchk, title, picks: pic
       cancelled = true;
     };
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [atoms, mode, labels, cubes, glError, fchk?.file_id, fchk?.size, title]);
+  }, [atoms, mode, labels, cubes, glError, fileKey, title]);
 
   // 測定の印（選んだ原子の球・点線・値）。視点は動かさずに載せ替える
   useEffect(() => {
@@ -330,7 +341,7 @@ export default function Viewer3D({ atoms, cubes, source, fchk, title, picks: pic
   const saveGlb = () => {
     try {
       const real = (atoms || []).filter((a) => a.el !== "Bq").map((a) => [a.el, a.x, a.y, a.z] as [string, number, number, number]);
-      const cube = mode === "structure" ? null : cubeCache.current[mode];
+      const cube = mode === "structure" ? null : cubeCache.current.get(cubeKey);
       if (mode !== "structure" && !cube) { setMsg({ text: "軌道の表示が終わってからもう一度押してください", err: true }); return; }
       const bytes = structureGlb(real, cube, viewer.current?.getView?.());
       downloadBytes(bytes, `${safeName(title || source || "structure")}_${safeName(modeName())}.glb`);

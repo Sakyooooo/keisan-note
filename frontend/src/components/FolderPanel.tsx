@@ -126,12 +126,12 @@ export default function FolderPanel({ data, loading, openId, gd, selected, onTog
             </div>
           </td>
           <td className="num mono small">{g.n}</td>
-          <td className="small">{r ? <>{jobKind(r.job_types)}<span className="muted"> ・ {charge(r.charge)} / {r.multiplicity ?? "?"}</span></> : "—"}</td>
-          <td>
+          <td className="small fold">{r ? <>{jobKind(r.job_types)}<span className="muted"> ・ <span className="nowrap">{charge(r.charge)} / {r.multiplicity ?? "?"}</span></span></> : "—"}</td>
+          <td className="fold">
             {st && r && <span className={`pill ${st.cls}`}>{statusLabel(r.status, r.error_link)}</span>}
             {others.length > 0 && (
               <span className="muted small" title="この分子のほかの計算の状態">
-                {" "}{others.map(([k, n]) => `${STATUS[k]?.label || k} ${n}`).join("・")}
+                {" "}{others.map(([k, n], i) => <Fragment key={k}>{i ? "・" : ""}<span className="nowrap">{STATUS[k]?.label || k} {n}</span></Fragment>)}
               </span>
             )}
           </td>

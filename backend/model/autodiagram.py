@@ -147,9 +147,16 @@ _RCOV = {
     "Ti": 1.6, "V": 1.53, "Cr": 1.39, "Mn": 1.39, "Fe": 1.32, "Co": 1.26, "Ni": 1.24, "Cu": 1.32, "Zn": 1.22,
     "Zr": 1.75, "Nb": 1.64, "Mo": 1.54, "Ru": 1.46, "Rh": 1.42, "Pd": 1.39, "Ag": 1.45,
     "Hf": 1.75, "Ta": 1.7, "W": 1.62, "Re": 1.51, "Os": 1.44, "Ir": 1.41, "Pt": 1.36, "Au": 1.36,
+    "He": 0.28, "Be": 0.96, "Ne": 0.58, "Ar": 1.06, "Ca": 1.76, "Sc": 1.7, "Ga": 1.22, "Ge": 1.2, "As": 1.19,
+    "Kr": 1.16, "Rb": 2.2, "Sr": 1.95, "Y": 1.9, "Tc": 1.47, "Cd": 1.44, "In": 1.42, "Sb": 1.39, "Te": 1.38,
+    "Xe": 1.4, "Cs": 2.44, "Ba": 2.15, "La": 2.07, "Ce": 2.04, "Pr": 2.03, "Nd": 2.01, "Pm": 1.99, "Sm": 1.98,
+    "Eu": 1.98, "Gd": 1.96, "Tb": 1.94, "Dy": 1.92, "Ho": 1.92, "Er": 1.89, "Tm": 1.9, "Yb": 1.87, "Lu": 1.87,
+    "Hg": 1.32, "Tl": 1.45, "Pb": 1.46, "Bi": 1.48, "Th": 2.06, "U": 1.96,
 }
 _METALS = {"Li", "Na", "K", "Mg", "Al", "Ti", "V", "Cr", "Mn", "Fe", "Co", "Ni", "Cu", "Zn", "Zr", "Nb", "Mo", "Ru",
-           "Rh", "Pd", "Ag", "Hf", "Ta", "W", "Re", "Os", "Ir", "Pt", "Au", "Sn"}
+           "Rh", "Pd", "Ag", "Hf", "Ta", "W", "Re", "Os", "Ir", "Pt", "Au", "Sn",
+           "Be", "Ca", "Sc", "Ga", "Rb", "Sr", "Y", "Tc", "Cd", "In", "Cs", "Ba", "La", "Ce", "Pr", "Nd", "Pm", "Sm",
+           "Eu", "Gd", "Tb", "Dy", "Ho", "Er", "Tm", "Yb", "Lu", "Hg", "Tl", "Pb", "Bi", "Th", "U"}
 
 
 def _bond_limit(ei: str, ej: str) -> float:
@@ -466,7 +473,7 @@ def find_systems(conn) -> list[dict]:
 def _find_systems_cached(conn, fb) -> list[dict]:
     global _FS_LAST
     raw = conn.execute("SELECT c.*, g.name AS gname FROM calculations c LEFT JOIN groups g ON g.id=c.group_id "
-                       "WHERE c.formula IS NOT NULL AND c.formula != ''").fetchall()
+                       "WHERE c.formula IS NOT NULL AND c.formula != '' ORDER BY c.key").fetchall()
     try:
         freqs = conn.execute("SELECT calc_id, freq FROM frequencies WHERE freq < 0 ORDER BY calc_id, freq").fetchall()
     except Exception:
@@ -757,7 +764,7 @@ def _state_g(slots, prefer) -> float | None:
         r, prob = _pick(s, prefer)
         if prob:
             return None
-        tot += r["g"] * HARTREE + std_state_corr()
+        tot += r["g"] * HARTREE + std_state_corr(r["temperature"], r["pressure"])
     return tot
 
 
@@ -921,6 +928,7 @@ def _describe_chain(seq, links, sl, by_vec, related, all_rows, cls, prefer) -> d
     # 途中で使う基質・配位子を最初からあるものとして全部の段に足す。全部の段で余るものは引く
     lowest = {i: min(p[i] for p, *_ in steps) for i in {i for p, *_ in steps for i in p}}
     spec_states, state_ids, state_ok, alts, missing = [], [], [], [], []
+    state_missing: list[list[str]] = []  # 段ごとの「足りないもの」（段を除いたとき、一緒に消すため）
 
     def miss(msg):
         if msg not in missing:
@@ -931,6 +939,7 @@ def _describe_chain(seq, links, sl, by_vec, related, all_rows, cls, prefer) -> d
         order = [main] + [s for s in show if s is not main]
         order += sorted((slot_of[i] for i in count if slot_of[i] not in order), key=lambda s: -s.size)
         keys, fs, alt, ok, names = [], [], [], True, []
+        state_missing.append([])
         for s in order:
             if not count[id(s)]:
                 continue
@@ -940,7 +949,8 @@ def _describe_chain(seq, links, sl, by_vec, related, all_rows, cls, prefer) -> d
                 (c, prob), al = _pick(s, prefer), _plain_alts(s)
             if prob:
                 ok = False
-                miss(f"{_name_of(c)}（{s.formula}）：{prob}")
+                state_missing[-1].append(f"{_name_of(c)}（{s.formula}）：{prob}")
+                miss(state_missing[-1][-1])
             if s is main or s in show:
                 names.append((_name_of(c), c["key"]))
             keys += [c["key"]] * count[id(s)]
@@ -975,7 +985,7 @@ def _describe_chain(seq, links, sl, by_vec, related, all_rows, cls, prefer) -> d
                         "→".join(f"{c.big.formula}/{c.big.charge}" for c in seq),
                         "+".join(sorted(s.formula for s in start)), folders.most_common(1)[0][0]])
     return {
-        "key": sys_key, "state_ids": state_ids, "state_ok": state_ok, "alts": alts, "screen": None,
+        "key": sys_key, "state_ids": state_ids, "state_ok": state_ok, "state_missing": state_missing, "alts": alts, "screen": None,
         "chain": len(seq),
         "title": f"{r0['gname'] or seq[0].big.formula}：{head} から {len(seq)} 回続けて起こる反応",
         "conditions": _pretty_cls(r0),
@@ -1025,6 +1035,8 @@ def _describe(conn, tot, states, cls_rows, all_rows, cls=(), prefer=frozenset(),
     state_ids: list[str] = []   # 段を見分ける印（「この段は要らない」を覚えるのに使う）
     state_ok: list[bool] = []   # 図にできる段か
     alts: list[list] = []       # 段の化学種ごとの、ほかに使える計算（「この計算を使う」の候補）
+    state_missing: list[list[str]] = []  # 段ごとの「足りないもの」（段を除いたとき、一緒に消すため）
+    problems: list[str] = []    # いま作っている段の「足りないもの」
     ready_states = 0
     seen_missing = set()
 
@@ -1042,6 +1054,7 @@ def _describe(conn, tot, states, cls_rows, all_rows, cls=(), prefer=frozenset(),
         if alt:
             txt += f"。条件の違う {alt} はある"
         add_missing(txt)
+        problems.append(txt)
 
     # 錯体を含まない側の状態（出発錯体＋基質、配位子が外れた錯体、錯体が2つに分かれた状態など）のうち、
     # つながり方が出発状態より付加体の最後（生成物）に近いものは、図の最後に置く。
@@ -1080,6 +1093,8 @@ def _describe(conn, tot, states, cls_rows, all_rows, cls=(), prefer=frozenset(),
         spec_states.append({"label": label_for(names), "calcs": keys})
         state_ids.append(keys[0] + "|" + ",".join(sorted(formulas[1:])) if keys else "")
         state_ok.append(bool(ok))
+        state_missing.append(problems[:])
+        problems.clear()
         alts.append(alt)
         ready_states += ok
 
@@ -1168,6 +1183,7 @@ def _describe(conn, tot, states, cls_rows, all_rows, cls=(), prefer=frozenset(),
         "key": sys_key,
         "state_ids": state_ids,
         "state_ok": state_ok,
+        "state_missing": state_missing,
         "alts": alts,
         "screen": screen,
         "title": title,

@@ -47,10 +47,11 @@ def auto_groups(calcs: list[dict], edges: list[dict]) -> list[dict]:
     keys = [c["key"] for c in calcs]
     uf = UF(keys)
     by_key = {c["key"]: c for c in calcs}
-    reason: dict[str, set] = {}
+    linked = set()  # 系譜でほかの計算とつながっている計算
     for e in edges:
         if e["kind"] in ("oldchk", "geom_check", "script_generated", "manual", "moinp", "xyzfile") and e.get("decision") != "rejected":
             uf.union(e["parent"], e["child"])
+            linked |= {e["parent"], e["child"]}
     fam: dict[str, list[str]] = {}
     for c in calcs:
         fam.setdefault(family(c["name"]), []).append(c["key"])
@@ -99,7 +100,7 @@ def auto_groups(calcs: list[dict], edges: list[dict]) -> list[dict]:
     groups = []
     for root, ks in comps.items():
         members = [by_key[k] for k in ks]
-        name, rule = _name_group(members, child_keys)
+        name, rule = _name_group(members, child_keys, any(k in linked for k in ks))
         anchor = min(ks)
         groups.append({"gkey": "a:" + anchor, "name": name, "rule": rule, "members": ks})
     groups.sort(key=lambda g: g["name"].lower())
@@ -116,9 +117,9 @@ def _lcp(names: list[str]) -> str:
     return s1[:i]
 
 
-def _name_group(members: list[dict], child_keys: set) -> tuple[str, str]:
+def _name_group(members: list[dict], child_keys: set, linked: bool) -> tuple[str, str]:
+    """グループの名前と、まとめた理由。linked：系譜でつながる計算が入っているか"""
     names = [m["name"] for m in members if not m["is_copy"]] or [m["name"] for m in members]
-    rules = []
     if len(members) == 1:
         m = members[0]
         return family(m["name"]), "1件のみ"
@@ -127,19 +128,21 @@ def _name_group(members: list[dict], child_keys: set) -> tuple[str, str]:
     if len(pre) == 1 and None not in pre:
         p = pre.pop()
         return f"{p} 系", f"名前の接頭辞 {p}"
-    lcp = _lcp(names).rstrip("_-+ ")
     fams = {family(n) for n in names}
     if len(fams) == 1:
-        rules.append("名前の系列")
         return fams.pop(), "名前の系列が同じ"
+    formulas = {(m.get("formula"), m.get("charge")) for m in members}
+    if linked:
+        rule = "系譜（%oldchk など）でつながる"
+    elif len(formulas) == 1 and None not in {f for f, _ in formulas}:
+        rule = "組成式と電荷が同じ"
+    else:
+        rule = "名前の系列か、組成式と電荷が同じ"
     if roots:
         roots.sort(key=lambda m: (m.get("sort_time") or 0))
-        rules.append("系譜")
-        base = family(roots[0]["name"])
-        return base, "系譜（%oldchk など）でつながる"
+        return family(roots[0]["name"]), rule
+    lcp = _lcp(names).rstrip("_-+ ")
     if len(lcp) >= 3:
-        return lcp, "名前の共通部分"
-    f = {m.get("formula") for m in members if m.get("formula")}
-    if len(f) == 1:
-        return f.pop(), "組成式と電荷が同じ"
-    return names[0], "推定"
+        return lcp, rule
+    one = {m.get("formula") for m in members if m.get("formula")}
+    return (one.pop() if len(one) == 1 else names[0]), rule

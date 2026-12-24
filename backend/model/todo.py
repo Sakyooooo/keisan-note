@@ -59,7 +59,8 @@ def scp_commands(items: list[dict], host: str, workdir: str, root: str, windows:
     lines = []
     for it in items:
         if windows:
-            dest = root.rstrip("\\/") + ("\\" + it["dir"].replace("/", "\\") if it["dir"] else "") + "\\"
+            # 最後に \ を付けない（"…\" だと、\" が引用符の打ち消しと読まれて、コマンドプロンプトで失敗する）
+            dest = root.rstrip("\\/") + ("\\" + it["dir"].replace("/", "\\") if it["dir"] else "")
         else:
             dest = root.rstrip("/") + ("/" + it["dir"] if it["dir"] else "") + "/"
         lines.append(f'scp "{host}:{workdir}/{it["name"]}" "{dest}"')

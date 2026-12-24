@@ -23,11 +23,11 @@ def main() -> int:
         return 1
     py = venv_python()
     stamp = VENV / ".installed"
-    src_mtime = max(p.stat().st_mtime for p in (HERE / "backend").rglob("*") if p.is_file())
+    needs = (HERE / "pyproject.toml").stat().st_mtime  # 入れるパッケージの一覧。backend は -e で入れるので、変わっても入れ直しは要らない
     if not py.exists():
         print("初回セットアップ中（1〜2分）…")
         venv.create(VENV, with_pip=True)
-    if not stamp.exists() or stamp.stat().st_mtime < src_mtime:
+    if not stamp.exists() or stamp.stat().st_mtime < needs:
         r = subprocess.call([str(py), "-m", "pip", "install", "-q", "--disable-pip-version-check", "-e", str(HERE)])
         if r == 0:
             stamp.write_text("ok")
@@ -35,7 +35,7 @@ def main() -> int:
             # ネットがないときなど。前に入れた分で起動を続ける（足りない機能だけ使えない）
             print("パッケージの更新に失敗しました（ネット接続を確認してください）。今ある分で起動します。")
     args = sys.argv[1:]
-    if "--root" not in args:
+    if not any(a == "--root" or a.startswith("--root=") for a in args):
         rt = HERE / "root.txt"
         lines = rt.read_text(encoding="utf-8-sig").strip().splitlines() if rt.exists() else []
         if not lines:

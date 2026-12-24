@@ -42,6 +42,7 @@ export default function LabelEdit({ value, original, onSave, what = "分子" }: 
         <div className="label-pop" role="dialog" aria-label="名前と目印"
           onKeyDown={(e) => {
             // Enter で保存（色のボタンにいるときも）、Esc でやめる
+            if (e.nativeEvent.isComposing) return; // かな漢字変換の確定・取り消し
             if (e.key === "Enter" && !(e.target as HTMLElement).closest(".label-actions")) { e.preventDefault(); done({ name, mark }); }
             if (e.key === "Escape") { e.preventDefault(); setOpen(false); }
           }}>

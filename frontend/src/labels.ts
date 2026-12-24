@@ -57,7 +57,11 @@ export function useLabels() {
       else delete next[id];
       return next;
     });
-    await api.saveNote("label", id, name || mark ? JSON.stringify({ name, mark }) : "");
+    try {
+      await api.saveNote("label", id, name || mark ? JSON.stringify({ name, mark }) : "");
+    } catch (e) {
+      alert("名前・目印を保存できませんでした：" + String((e as Error)?.message || e));
+    }
   }, []);
   return { labels, save };
 }

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import time
+from collections import Counter
 
 KINDS = ("hide", "drop_state", "pin")
 # 同じ段とみなす構造の違い（Å）。同じ系譜（再計算・続きの計算）ならこれより離れていても同じ段
@@ -90,8 +91,13 @@ def apply_to_systems(systems: list[dict], fb: Feedback) -> list[dict]:
         if drops:
             keep = [i for i, sid in enumerate(sy["state_ids"]) if sid not in drops]
             sy["dropped"] = len(sy["state_ids"]) - len(keep)
+            # 除いた段だけに要る計算は、「足りないもの」からも外す
+            left = {m for i in keep for m in sy["state_missing"][i]}
+            gone = {m for ms in sy["state_missing"] for m in ms} - left
+            sy["missing"] = [m for m in sy["missing"] if m not in gone]
+            sy["complete"] = not sy["missing"]
             sy["spec"]["states"] = [sy["spec"]["states"][i] for i in keep]
-            for k in ("state_ids", "state_ok", "alts"):
+            for k in ("state_ids", "state_ok", "state_missing", "alts"):
                 sy[k] = [sy[k][i] for i in keep]
             sy["n_states"] = len(keep)
             sy["n_ready"] = sum(1 for ok in sy["state_ok"] if ok)
@@ -108,7 +114,7 @@ def _state_match(a: list, b: list, rows: dict) -> int:
     from .autodiagram import _atoms, _struct_dist
     if not a or not b:
         return 0
-    if set(a) == set(b):
+    if Counter(a) == Counter(b):
         return 2
     ra = [rows.get(k) for k in a]
     rb = [rows.get(k) for k in b]
