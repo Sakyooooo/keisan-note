@@ -12,6 +12,7 @@ import sqlite3
 import time
 from pathlib import Path
 
+from ..parsers.log import split_jobs
 from ..parsers.route import basis_size_score, parse_route, pretty_basis, pretty_method
 from .groups import auto_groups, is_copy_name
 from .lineage import build_edges, chk_base
@@ -201,17 +202,24 @@ class Assembler:
             c["input_note"] = "入力は .out の先頭（INPUT FILE）から読み取り"
         rinfo = {}
         ran = (log.get("route_info") or {}) if c["program"] == "gaussian" else {}
+        has_value = log.get("e_scf") is not None
         if com.get("route"):
-            rinfo = com
-            if ran.get("route"):
+            diff = _cond_diff(com, ran, log) if ran.get("route") else []
+            name = c["com"]["name"] if c["com"] else None
+            if diff and has_value:
                 # 値は log のものなので、条件も log（実際に計算した route）に合わせる。計算したあとで .com を書き換えると食い違う
-                diff = _cond_diff(com, ran, log)
-                if diff:
-                    if c["com"]:
-                        c["input_note"] = f"いまの {c['com']['name']} は log と条件が違います（{'、'.join(diff)}）。ここには、値と同じ log の条件を出しています"
-                    keep = com.get("route_basis") == ran.get("route_basis")  # gen の中身は .com にしか書いていない
-                    com = {**com, **ran, "basis_map": com.get("basis_map") if keep else {}, "ecp_map": com.get("ecp_map") if keep else {}}
-                    rinfo = com
+                if name:
+                    c["input_note"] = f"いまの {name} は log と条件が違います（{'、'.join(diff)}）。ここには、値と同じ log の条件を出しています"
+                keep = com.get("route_basis") == ran.get("route_basis")  # gen の中身は .com にしか書いていない
+                com = {**com, **ran, "basis_map": com.get("basis_map") if keep else {}, "ecp_map": com.get("ecp_map") if keep else {}}
+            elif diff and name:  # 入力の誤りなどで、値が出る前に止まった log
+                c["input_note"] = f"log は、いまの {name} と違う入力で計算して、値が出る前に止まったものです。ここには、いまの {name} の条件を出しています"
+            rinfo = com
+            more = com.get("more_jobs") or []
+            n_log = len(split_jobs(log["steps"])) if more and log.get("steps") else 0
+            if 0 < n_log <= len(more):
+                c["input_note"] = "。".join(filter(None, [
+                    c["input_note"], f"入力には計算が {len(more) + 1} つ（--Link1--）ありますが、log には {n_log} つ目までしかありません"]))
         elif log.get("route"):
             rinfo = log.get("route_info") or {}
         elif fk.get("route"):
@@ -250,7 +258,7 @@ class Assembler:
         c["dispersion"] = rinfo.get("dispersion")
         c["geom_check"] = rinfo.get("geom_check", False)
         for k in ("charge", "multiplicity"):
-            c[k] = next((x[k] for x in (log, com, fk) if x.get(k) is not None), None)
+            c[k] = next((x[k] for x in ((log, com, fk) if has_value else (com, log, fk)) if x.get(k) is not None), None)
         c["title"] = com.get("title") or log.get("title") or fk.get("title") or ""
         link0 = log.get("link0") or {}
         c["chk"] = com.get("chk") or link0.get("chk") or c.get("expected_chk")

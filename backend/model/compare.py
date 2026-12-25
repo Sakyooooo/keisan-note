@@ -155,16 +155,34 @@ def struct_gap(a, b) -> tuple[int, float] | None:
     return None if d is None else (len(_reactive_pairs([a, b])), d)
 
 
+# 同じ分子を計算し直したとみなす、構造の違いの幅（Å）。続きの計算でも 0.2 ほど動くことがあり、形の違う異性体は 0.8 以上違う
+REDO_GAP = 0.3
+
+
+def rank(r) -> tuple:
+    """同じ分子の計算が並んでいるときの優先順（小さいほうを使う）：正常終了したもの、その中で新しいもの"""
+    return r["status"] != "normal", -(r["sort_time"] or 0)
+
+
+def closest(r, cands, atoms: dict) -> tuple | None:
+    """cands のうち、r と構造がいちばん近い計算と、つながり方が違う結合の数。計算し直し（続きの計算など）が並んでいれば、
+    その中で rank のいちばんよいものにする。原子の並びがそろわず、どれとも比べられなければ None。atoms は {key: 構造}。"""
+    gaps = [(g, x) for x in cands if (g := struct_gap(atoms[r["key"]], atoms[x["key"]])) is not None]
+    if not gaps:
+        return None
+    n, d = min(g for g, _ in gaps)
+    return min((x for g, x in gaps if g[0] == n and g[1] <= d + REDO_GAP), key=rank), n
+
+
 def same_structure(r, cands):
     """cands（同じ組成の計算）のうち、r と同じ化学種のもの。反応の中間体どうしのように、組成が同じでも結合のつながり方や
     虚振動の本数（TS かどうか）が違えば別の化学種。原子の並びが違って比べられないときは、候補が 1 つなら（低分子など）それを返す。"""
     from .autodiagram import _atoms
-    a = _atoms(r)
-    gaps = [(struct_gap(a, _atoms(x)), i) for i, x in enumerate(cands)]
-    if any(g is not None for g, _ in gaps):
-        near = [(g[1], i) for g, i in gaps if g is not None and g[0] == 0 and cands[i]["n_imag"] == r["n_imag"]]
-        return cands[min(near)[1]] if near else None
-    return cands[0] if len(cands) == 1 else None
+    atoms = {x["key"]: _atoms(x) for x in [r, *cands]}
+    if closest(r, cands, atoms) is None:
+        return cands[0] if len(cands) == 1 else None
+    best = closest(r, [x for x in cands if x["n_imag"] == r["n_imag"]], atoms)
+    return best[0] if best and best[1] == 0 else None
 
 
 # ---------- 図の保存 ----------
@@ -537,20 +555,24 @@ def checks(conn, states, rows: dict, qty: str, notes: list[str]) -> list[dict]:
 
 # ---------- スピン状態 ----------
 
+def _point(r) -> str:
+    """計算が表す点の種類：TS、スキャンの途中、安定構造"""
+    jt = json.loads(r["job_types"] or "[]")
+    if "scan" in jt:
+        return "scan"
+    return "ts" if "ts" in jt or ("opt" not in jt and (r["lowest_freq"] or 0) < -SMALL_IMAG) else "min"
+
+
 def _spin_partners(los: list, his: list) -> list[tuple]:
     """高スピンの計算と、それに構造がいちばん近い低スピンの計算の組（低スピン、高スピン、つながり方が違うか）。
-    同じ組成でも異性体（反応の中間体など）は別の分子なので、構造で相手を決める。新しい順に取り、相手がまだ組になって
-    いないものだけを残す（同じ構造の計算のやり直しは 1 組になる）。構造がほぼ同じ相手が複数あれば、正常終了・新しいほう。"""
+    同じ組成でも異性体（反応の中間体など）や TS は別のものなので、構造で相手を決める。よい順に取り、相手がまだ組になって
+    いないものだけを残す（同じ分子の計算し直しは 1 組になる）。"""
     from .autodiagram import _atoms
-    rank = lambda r: (r["status"] != "normal", -(r["sort_time"] or 0))
     atoms = {r["key"]: _atoms(r) for r in los + his}
     out, used = [], set()
     for hi in sorted(his, key=rank):
-        gaps = {r["key"]: struct_gap(atoms[hi["key"]], atoms[r["key"]]) for r in los}
-        known = [g for g in gaps.values() if g is not None]
-        n, d = min(known) if known else (0, 0.0)
-        near = [r for r in los if (g := gaps[r["key"]]) is not None and g[0] == n and g[1] <= d + 0.1] or los
-        lo = min(near, key=rank)
+        same = [r for r in los if _point(r) == _point(hi)] or los
+        lo, n = closest(hi, same, atoms) or (min(same, key=rank), 0)
         if lo["key"] not in used:
             used.add(lo["key"])
             out.append((lo, hi, n > 0))

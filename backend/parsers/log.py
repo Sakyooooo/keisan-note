@@ -50,7 +50,7 @@ def _unwrap(lines: list[str], width: int) -> str:
     return "".join(s.ljust(width) for s in lines[:-1]) + lines[-1]
 
 
-def _split_jobs(steps: list[dict]) -> list[list[dict]]:
+def split_jobs(steps: list[dict]) -> list[list[dict]]:
     """ステップを、入力に書いた計算ごとにまとめる。opt freq のように Gaussian が自分で続ける計算（guess=tcheck）は前と同じ組"""
     jobs: list[list[dict]] = []
     for s in steps:
@@ -424,7 +424,7 @@ def parse_log(path: str | Path) -> dict:
         pass
 
     # 代表の計算（--Link1-- で条件の違う計算が続くときは、値も条件もこの計算のものにそろえる）
-    jobs = _split_jobs(steps)
+    jobs = split_jobs(steps)
     res["main_job"] = _main_job(jobs)
     main = jobs[res["main_job"]]
     for k in ("e_scf", "scf_method", "charge", "multiplicity", "s2_before", "s2_after", "n_alpha", "n_beta", "n_mo"):
