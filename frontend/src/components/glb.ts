@@ -86,6 +86,24 @@ export class Scene {
     return [...this.meshes.values()].every((m) => m.mesh.idx.length === 0);
   }
 
+  /** 全体の中心を原点に動かし、各方向の長さを返す */
+  center(): [number, number, number] {
+    const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+    const all = [...this.meshes.values()].map((m) => m.mesh.pos);
+    for (const p of all) for (let k = 0; k < p.length; k++) {
+      const a = k % 3;
+      if (p[k] < lo[a]) lo[a] = p[k];
+      if (p[k] > hi[a]) hi[a] = p[k];
+    }
+    for (const p of all) for (let k = 0; k < p.length; k++) p[k] -= (lo[k % 3] + hi[k % 3]) / 2;
+    return [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
+  }
+
+  /** 色ごとの三角形（画像に描くとき用） */
+  parts() {
+    return [...this.meshes.entries()].map(([key, { mesh, alpha }]) => ({ color: key.split("/")[0], alpha, pos: mesh.pos, nrm: mesh.nrm, idx: mesh.idx }));
+  }
+
   /** .glb のバイト列 */
   toGlb(sceneName = "keisan-note"): Uint8Array {
     const parts: Uint8Array[] = [];

@@ -27,9 +27,9 @@ function viewerXf(v: number[]): (p: number[]) => [number, number, number] {
   };
 }
 
-/** 構造 1 つ（＋あれば軌道の等値面）を .glb にする。cube があるときは cube の原子を使う（軌道と座標がずれない）。
+/** 構造 1 つ（＋あれば軌道の等値面）の 3D モデル。cube があるときは cube の原子を使う（軌道と座標がずれない）。
  *  view（3Dmol の getView）を渡すと、画面で見えている向きのまま書き出す */
-export function structureGlb(atoms: Atom[] | null, cubeText?: string | null, view?: number[] | null, iso = ISO): Uint8Array {
+export function structureScene(atoms: Atom[] | null, cubeText?: string | null, view?: number[] | null, iso = ISO): Scene {
   const sc = new Scene();
   const xfOf = (at: Atom[]) => (view && view.length === 8 ? viewerXf(view) : frame(at));
   if (cubeText) {
@@ -42,7 +42,7 @@ export function structureGlb(atoms: Atom[] | null, cubeText?: string | null, vie
   } else if (atoms && atoms.length) {
     addMolecule(sc, project(atoms, undefined, true, xfOf(atoms)));
   }
-  return sc.toGlb();
+  return sc;
 }
 
 const SPECIES_GAP = 1.6; // 化学種のあいだ（Å）
