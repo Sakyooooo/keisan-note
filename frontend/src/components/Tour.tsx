@@ -41,7 +41,7 @@ export const TOUR_STEPS: TourStep[] = [
     view: "lineage",
     title: "計算の詳細",
     body: "系譜の中の計算を押すと、ここに 3D 構造・自動要約・値・ファイルが出ます。",
-    points: ["3D は「最大化」で大きく見られます。「画像をコピー」で Word に Ctrl+V、「3D (.glb)」で Word の中でも回せます。", "cube があれば HOMO・LUMO を重ねて表示します。ORCA の計算は .fchk に変換できます。", "計算ごとにメモを書けます（検索にも使えます）。"],
+    points: ["3D は「最大化」で大きく見られます。「画像をコピー」で Word に Ctrl+V。「回せる構造をコピー」なら、Word の中でもマウスで回せます。", "cube があれば HOMO・LUMO を重ねて表示します。ORCA の計算は .fchk に変換できます。", "計算ごとにメモを書けます（検索にも使えます）。"],
   },
   {
     target: "[data-tour=cmp-auto]",

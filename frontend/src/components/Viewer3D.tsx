@@ -4,7 +4,8 @@ import { api, Atom } from "../api";
 import { Fchk, moName } from "../orbital/fchk";
 import { fchkKey, FchkRef, loadFchk, orbitalCube } from "../orbital/compute";
 import { angle, atomName, dihedral, dist } from "./geom";
-import { copyImage, dataUrlToBlob, ISO, NEG_COLOR, POS_COLOR, structureGlb } from "./export3d";
+import { copyImage, dataUrlToBlob, ISO, NEG_COLOR, POS_COLOR, structureScene } from "./export3d";
+import { copyHtml, structureHtml } from "./docx3d";
 import { downloadBytes, safeName } from "./glb";
 
 type Cube = { file_id: number; label: string; short?: string; spin?: string | null; somo?: boolean; size: number; mtime?: number };
@@ -298,10 +299,10 @@ export default function Viewer3D({ atoms, cubes, source, fchk, title, picks: pic
     return () => { window.removeEventListener("keydown", onKey); document.removeEventListener("fullscreenchange", onFs); document.body.style.overflow = ""; };
   }, [full]);
 
-  const [msg, setMsg] = useState<{ text: string; err?: boolean } | null>(null);
+  const [msg, setMsg] = useState<{ text: string; err?: boolean; long?: boolean } | null>(null);
   useEffect(() => {
     if (!msg) return;
-    const t = setTimeout(() => setMsg(null), msg.err ? 8000 : 3000);
+    const t = setTimeout(() => setMsg(null), msg.err || msg.long ? 8000 : 3000);
     return () => clearTimeout(t);
   }, [msg]);
 
@@ -337,13 +338,44 @@ export default function Viewer3D({ atoms, cubes, source, fchk, title, picks: pic
       .catch((e) => setMsg({ text: `コピーできませんでした：${String((e as Error).message || e)}`, err: true }));
   };
 
-  // 3D モデル（.glb）：構造（＋表示中の軌道の等値面 ±0.02）
+  /** 見えている向きの 3D モデル：構造（＋表示中の軌道の等値面 ±0.02） */
+  const scene = () => {
+    const real = (atoms || []).filter((a) => a.el !== "Bq").map((a) => [a.el, a.x, a.y, a.z] as [string, number, number, number]);
+    const cube = mode === "structure" ? null : cubeCache.current.get(cubeKey);
+    if (mode !== "structure" && !cube) throw new Error("軌道の表示が終わってからもう一度押してください");
+    const sc = structureScene(real, cube, viewer.current?.getView?.());
+    if (sc.empty) throw new Error("構造がありません");
+    return sc;
+  };
+
+  // 回せる 3D モデルのままコピー。作るのに時間がかかって、ブラウザが「押した直後」と見なさなくなったときは、
+  // 作ったものを控えておいて、もう一度押してもらう（そのあいだに向きや表示を変えたら作り直す）
+  const [copying, setCopying] = useState(false);
+  const ready = useRef<{ key: string; atoms: Atom[] | null; html: string } | null>(null);
+  const copy3d = async () => {
+    const name = `${title || source || "structure"} ${modeName()}`;
+    const key = JSON.stringify([cubeKey, name, viewer.current?.getView?.()]);
+    setCopying(true);
+    setMsg(null);
+    try {
+      const kept = ready.current?.key === key && ready.current.atoms === atoms ? ready.current.html : null;
+      if (!kept) await new Promise((r) => setTimeout(r, 30)); // 「コピー中…」を先に出す
+      const html = kept || await structureHtml(scene(), name);
+      if (copyHtml(html, name)) {
+        ready.current = null;
+        setMsg({ text: "見えている向きのまま、回せる 3D モデルをコピーしました。Word の文書で Ctrl+V を押してください", long: true });
+      } else {
+        ready.current = { key, atoms, html };
+        setMsg({ text: "準備ができました。もう一度「回せる構造をコピー」を押してください", long: true });
+      }
+    } catch (e) {
+      setMsg({ text: `コピーできませんでした：${String((e as Error).message || e)}`, err: true });
+    } finally { setCopying(false); }
+  };
+
   const saveGlb = () => {
     try {
-      const real = (atoms || []).filter((a) => a.el !== "Bq").map((a) => [a.el, a.x, a.y, a.z] as [string, number, number, number]);
-      const cube = mode === "structure" ? null : cubeCache.current.get(cubeKey);
-      if (mode !== "structure" && !cube) { setMsg({ text: "軌道の表示が終わってからもう一度押してください", err: true }); return; }
-      const bytes = structureGlb(real, cube, viewer.current?.getView?.());
+      const bytes = scene().toGlb();
       downloadBytes(bytes, `${safeName(title || source || "structure")}_${safeName(modeName())}.glb`);
       setMsg({ text: "3D モデル（.glb）を保存しました。Word の「挿入 → 3D モデル → このデバイス」で読み込むと、文書の中で回せます" });
     } catch (e) {
@@ -397,6 +429,10 @@ export default function Viewer3D({ atoms, cubes, source, fchk, title, picks: pic
         </button>
         <button type="button" onClick={copyView} disabled={!!busy || (!atoms && mode === "structure")}
           title="見えている向きのまま、白地の画像としてコピーします。Word・PowerPoint で Ctrl+V">画像をコピー</button>
+        <button type="button" onClick={copy3d} disabled={copying || !!busy || (!atoms && mode === "structure")}
+          title="構造（軌道を表示中なら等値面も）を、見えている向きのまま、マウスで回せる 3D モデルとしてコピーします。貼りたい Word の文書で Ctrl+V を押すだけです">
+          {copying ? "コピー中…" : "回せる構造をコピー"}
+        </button>
         <button type="button" onClick={saveGlb} disabled={!!busy || (!atoms && mode === "structure")}
           title="構造（軌道を表示中なら等値面も）を、見えている向きのまま 3D モデル（.glb）で保存します。Word の「挿入 → 3D モデル」で、文書の中でマウスで回せます">3D (.glb)</button>
         {source && <span className="viewer-src">{source}</span>}
