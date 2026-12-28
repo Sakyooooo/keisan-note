@@ -8,6 +8,7 @@ import TodoPage from "./components/TodoPage";
 import ComparePage from "./components/ComparePage";
 import ScreeningPage from "./components/ScreeningPage";
 import Tour, { TOUR_KEY, TOUR_STEPS } from "./components/Tour";
+import { Glide, Loading, RefreshMark } from "./components/motion";
 import LabelEdit, { MarkDot } from "./components/LabelEdit";
 import { labelId, useLabels } from "./labels";
 import { useAutoSave } from "./autosave";
@@ -253,6 +254,7 @@ export default function App() {
         )}
         <div className="grow" />
         <nav className="tabs" aria-label="画面">
+          <Glide />
           <button type="button" className={view === "lineage" ? "on" : ""} onClick={() => setView("lineage")}>系譜</button>
           <button type="button" data-tour="todo" className={view === "todo" ? "on" : ""} onClick={() => setView("todo")}>
             要対応{todo ? `（${todo.squid_log + todo.incomplete + todo.error}）` : ""}
@@ -276,7 +278,7 @@ export default function App() {
             </ul>
           )}
         </div>
-        <button type="button" data-tour="rescan" onClick={rescan} disabled={!!scanning}>{scanning || "再スキャン"}</button>
+        <button type="button" data-tour="rescan" onClick={rescan} disabled={!!scanning}><RefreshMark turning={!!scanning} />{scanning || "再スキャン"}</button>
         <button type="button" data-tour="help" className="help-btn" onClick={startTour} title="使い方をもう一度見る">使い方</button>
       </header>
       {err && <div className="note note-err row-wrap">{err}<span className="grow" /><button type="button" className="mini" onClick={() => setErr(null)}>閉じる</button></div>}
@@ -289,6 +291,7 @@ export default function App() {
       )}
       <div className="body">
         <nav className="side" aria-label="分子グループ" data-tour="side">
+          <Glide of=".side-dir.on" rail />
           <div className="side-label">フォルダ</div>
           {foldersOf(groups).map((f) => {
             const l = labels[labelId.dir(f.dir)];
@@ -344,6 +347,7 @@ export default function App() {
             onChange={(e) => note.setValue(e.target.value)} onBlur={note.flush} />
         </nav>
         <main className="main">
+          <div key={view} className="view-in">
           {view === "todo" ? (
             <TodoPage onOpenCalc={(id) => openCalc(id)} rev={rev} />
           ) : view === "compare" ? (
@@ -364,7 +368,7 @@ export default function App() {
                 <LineagePanel key={gd.group.id + ":" + gd.group.name} data={gd} selected={calcId} onSelect={(id) => setCalcId(id)}
                   onChanged={(g) => reload(g ?? groupId)} />
               ) : (
-                <section className="card lineage" data-tour="lineage"><p className="pad muted">読み込み中…</p></section>
+                <section className="card lineage" data-tour="lineage"><Loading /></section>
               )}
               {calcId !== null ? (
                 <DetailPanel calcId={calcId} rev={rev} groups={groups} onSelect={(id, g) => openCalc(id, g)}
@@ -376,6 +380,7 @@ export default function App() {
               )}
             </div>
           )}
+          </div>
         </main>
       </div>
       {tour && <Tour steps={TOUR_STEPS} onView={setView} onClose={() => { setTour(false); setView("lineage"); }} />}

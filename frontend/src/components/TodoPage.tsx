@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { api, Todo } from "../api";
 import { STATUS, statusLabel } from "../format";
 import { IS_WEB, folderLabel } from "../web/host";
+import { Loading } from "./motion";
 
 function scpLines(items: { name: string; dir: string }[], host: string, workdir: string, root: string) {
   const h = host || "[SQUIDのホスト]";
@@ -58,7 +59,7 @@ export default function TodoPage({ onOpenCalc, rev }: { onOpenCalc: (id: number)
     [t, withFchk, withGen]
   );
   if (err && !t) return <p className="pad warn-text">読み込めませんでした：{err}</p>;
-  if (!t) return <p className="pad muted">読み込み中…</p>;
+  if (!t) return <Loading lines={4} />;
   const selected = visible.filter((i) => checked[`${i.dir}/${i.name}`]);
   const cmd = scpLines(selected, host, workdir, localRoot || (IS_WEB ? `[手元の ${folderLabel()} フォルダ]` : t.root));
   const copy = async () => {

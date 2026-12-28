@@ -1,9 +1,10 @@
-import { Fragment, useMemo, useState } from "react";
+import { Fragment, useMemo, useRef, useState } from "react";
 import { FolderData, FolderGroup, GroupDetail } from "../api";
 import { charge, jobKind, STATUS, statusLabel } from "../format";
 import LineagePanel from "./LineagePanel";
 import LabelEdit, { MarkDot } from "./LabelEdit";
 import { Label, labelId, Labels, MARKS } from "../labels";
+import { Glide, Loading, Unfold, useListIn } from "./motion";
 
 /** 名前の頭（最初の「_」より前）。abc_TS → abc、abc2_int → abc2。「_」がなければ見出しなし */
 const prefixOf = (name: string, depth = 1) => {
@@ -81,6 +82,8 @@ export default function FolderPanel({ data, loading, openId, gd, selected, onTog
     const sec = sectionsOf(shown);
     return sec.length <= 1 ? ([["", shown]] as [string, FolderGroup[]][]) : sec;
   }, [shown, sort]);
+  const rows = useRef<HTMLTableSectionElement>(null);
+  useListIn(rows, data?.dir);
   const nCalc = groups.reduce((a, g) => a + g.n, 0);
   const nTodo = groups.reduce((a, g) => a + (g.counts.error || 0) + (g.counts.incomplete || 0), 0);
   const title = data ? data.dir || "（読み込んだフォルダの直下）" : "";
@@ -114,7 +117,7 @@ export default function FolderPanel({ data, loading, openId, gd, selected, onTog
           onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onToggle(g.id); } }}>
           <td className="name" title={l?.name ? `${l.name}（${g.name}）` : g.name}>
             <div className="name-in">
-              <span className="dir-caret">{open ? "▾" : "▸"}</span>
+              <span className={`dir-caret ${open ? "open" : ""}`}>▸</span>
               <span className="name-txt">
                 <MarkDot mark={l?.mark} />
                 {l?.name ? <span className="lbl-name">{l.name}</span> : <span className="mono">{g.name}</span>}
@@ -151,9 +154,11 @@ export default function FolderPanel({ data, loading, openId, gd, selected, onTog
           <tr className="folder-open">
             <td colSpan={7}>
               {gd && gd.group.id === g.id ? (
-                <LineagePanel key={gd.group.id + ":" + gd.group.name} data={gd} selected={selected} onSelect={onSelect} onChanged={onChanged} />
+                <Unfold key={gd.group.id}>
+                  <LineagePanel key={gd.group.id + ":" + gd.group.name} data={gd} selected={selected} onSelect={onSelect} onChanged={onChanged} />
+                </Unfold>
               ) : (
-                <p className="pad muted small">読み込み中…</p>
+                <Loading lines={2} />
               )}
             </td>
           </tr>
@@ -183,11 +188,13 @@ export default function FolderPanel({ data, loading, openId, gd, selected, onTog
         <label className="sr" htmlFor="folder-q">分子を絞り込む</label>
         <input id="folder-q" type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="名前で絞り込み（例：TS）" />
         <div className="seg" role="group" aria-label="並べ方">
+          <Glide />
           <button type="button" className={sort === "name" ? "on" : ""} onClick={() => setSort("name")}>名前順</button>
           <button type="button" className={sort === "updated" ? "on" : ""} onClick={() => setSort("updated")}>更新順</button>
         </div>
         {marksHere.length > 0 && (
           <div className="seg" role="group" aria-label="目印で絞り込む">
+            <Glide />
             <button type="button" className={mf ? "" : "on"} onClick={() => setMarkF("")}>目印：すべて</button>
             {marksHere.map((m) => (
               <button key={m.id} type="button" className={mf === m.id ? "on" : ""} onClick={() => setMarkF(mf === m.id ? "" : m.id)}
@@ -200,7 +207,7 @@ export default function FolderPanel({ data, loading, openId, gd, selected, onTog
         {(q || mf) && <span className="muted small">{shown.length} / {groups.length} 件</span>}
       </div>
       {loading && !data ? (
-        <p className="pad muted">読み込み中…</p>
+        <Loading lines={6} />
       ) : (
         <div className="table-wrap">
           <table className="folder-table">
@@ -219,7 +226,7 @@ export default function FolderPanel({ data, loading, openId, gd, selected, onTog
                 <th>更新</th>
               </tr>
             </thead>
-            <tbody>
+            <tbody ref={rows}>
               {sections.map(([p, gs]) => (
                 <Fragment key={"s:" + p}>
                   {sections.length > 1 && (

@@ -6,6 +6,7 @@ import FchkPanel from "./FchkPanel";
 import OptChart from "./OptChart";
 import Viewer3D from "./Viewer3D";
 import { useAutoSave } from "../autosave";
+import { Loading } from "./motion";
 
 type Props = {
   calcId: number;
@@ -59,7 +60,7 @@ export default function DetailPanel({ calcId, rev, groups, onSelect, onChanged }
   }, [calcId, rev]);
 
   if (err) return <aside className="card detail" data-tour="detail"><p className="pad">この計算を表示できませんでした：{err}</p></aside>;
-  if (!d) return <aside className="card detail" data-tour="detail"><p className="pad muted">読み込み中…</p></aside>;
+  if (!d) return <aside className="card detail" data-tour="detail"><Loading lines={5} /></aside>;
 
   const st = STATUS[d.status] || STATUS.no_log;
   const fin = gaussianDate(d.finished_at);
@@ -99,7 +100,7 @@ export default function DetailPanel({ calcId, rev, groups, onSelect, onChanged }
   const nBq = d.detail?.n_bq || 0;
   return (
     <aside className="card detail" data-tour="detail">
-      <div className="detail-head">
+      <div key={d.id} className="detail-head detail-in">
         <h2 className="mono">{d.display_name}</h2>
         <span className={`pill ${st.cls}`}>{statusLabel(d.status, d.error_link)}</span>
         {d.is_representative ? <span className="pill rep" title="同じ分子・電荷・多重度の中で、正常終了→虚振動0→基底が大きい→新しい の順で選んだ代表">代表結果</span> : null}

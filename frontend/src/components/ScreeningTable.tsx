@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { AutoSystem, ScreenRow } from "../api";
+import { Glide } from "./motion";
 
 /** 出発状態 → TS の1段だけの反応（置換基違い・基質違いのスクリーニング）を、フォルダごとに1つの表にまとめる。 */
 
@@ -75,6 +76,7 @@ function Group({ folder, rows, onOpenCalc, onDiagram }: {
         {nPending > 0 && <span className="pill part">計算待ち {nPending}</span>}
         <div className="grow" />
         <div className="seg" role="group" aria-label="並べ方">
+          <Glide />
           {([["dG", `Δ${qty}‡ の低い順`], ["complex", "錯体ごと"], ["substrate", "基質ごと"]] as const).map(([k, l]) => (
             <button key={k} type="button" className={sort === k ? "on" : ""} onClick={() => setSort(k)}>{l}</button>
           ))}
