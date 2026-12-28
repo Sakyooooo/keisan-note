@@ -7,6 +7,7 @@ import { angle, atomName, dihedral, dist } from "./geom";
 import { copyImage, dataUrlToBlob, ISO, NEG_COLOR, POS_COLOR, structureScene } from "./export3d";
 import { copyHtml, structureHtml } from "./docx3d";
 import { downloadBytes, safeName } from "./glb";
+import { DoneLabel, useDone } from "./motion";
 
 type Cube = { file_id: number; label: string; short?: string; spin?: string | null; somo?: boolean; size: number; mtime?: number };
 
@@ -317,6 +318,7 @@ export default function Viewer3D({ atoms, cubes, source, fchk, title, picks: pic
     return c ? c.short || c.label.replace(/（.*）/, "") : "軌道";
   };
 
+  const [done, markDone] = useDone();
   // 画面の見たまま（向き・拡大）を白地の画像にしてコピー
   const copyView = () => {
     const v = viewer.current;
@@ -334,7 +336,7 @@ export default function Viewer3D({ atoms, cubes, source, fchk, title, picks: pic
       }
     });
     copyImage(png)
-      .then(() => setMsg({ text: "見えている向きのまま画像をコピーしました。Word で Ctrl+V（最大化してからコピーすると大きな画像になります）" }))
+      .then(() => { markDone("img"); setMsg({ text: "見えている向きのまま画像をコピーしました。Word で Ctrl+V（最大化してからコピーすると大きな画像になります）" }); })
       .catch((e) => setMsg({ text: `コピーできませんでした：${String((e as Error).message || e)}`, err: true }));
   };
 
@@ -363,6 +365,7 @@ export default function Viewer3D({ atoms, cubes, source, fchk, title, picks: pic
       const html = kept || await structureHtml(scene(), name);
       if (copyHtml(html, name)) {
         ready.current = null;
+        markDone("3d");
         setMsg({ text: "見えている向きのまま、回せる 3D モデルをコピーしました。Word の文書で Ctrl+V を押してください", long: true });
       } else {
         ready.current = { key, atoms, html };
@@ -428,10 +431,10 @@ export default function Viewer3D({ atoms, cubes, source, fchk, title, picks: pic
           原子番号
         </button>
         <button type="button" onClick={copyView} disabled={!!busy || (!atoms && mode === "structure")}
-          title="見えている向きのまま、白地の画像としてコピーします。Word・PowerPoint で Ctrl+V">画像をコピー</button>
+          title="見えている向きのまま、白地の画像としてコピーします。Word・PowerPoint で Ctrl+V"><DoneLabel on={done === "img"}>画像をコピー</DoneLabel></button>
         <button type="button" onClick={copy3d} disabled={copying || !!busy || (!atoms && mode === "structure")}
           title="構造（軌道を表示中なら等値面も）を、見えている向きのまま、マウスで回せる 3D モデルとしてコピーします。貼りたい Word の文書で Ctrl+V を押すだけです">
-          {copying ? "コピー中…" : "回せる構造をコピー"}
+          <DoneLabel on={done === "3d"}>{copying ? "コピー中…" : "回せる構造をコピー"}</DoneLabel>
         </button>
         <button type="button" onClick={saveGlb} disabled={!!busy || (!atoms && mode === "structure")}
           title="構造（軌道を表示中なら等値面も）を、見えている向きのまま 3D モデル（.glb）で保存します。Word の「挿入 → 3D モデル」で、文書の中でマウスで回せます">3D (.glb)</button>

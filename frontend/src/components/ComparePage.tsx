@@ -5,6 +5,7 @@ import { parseDiagramFile, useDiagramDoc } from "./diagramDoc";
 import { MULT, STATUS, statusLabel } from "../format";
 import EnergyDiagram from "./EnergyDiagram";
 import DiagramFrame from "./DiagramFrame";
+import { Glide, Loading } from "./motion";
 
 const HARTREE_FMT = (v: number | null | undefined) => (v === null || v === undefined ? "—" : (v < 0 ? "−" : "") + Math.abs(v).toFixed(6));
 const KCAL = (v: number | null | undefined) => (v === null || v === undefined ? "—" : (v < 0 ? "−" : "") + Math.abs(v).toFixed(1));
@@ -167,7 +168,7 @@ export default function ComparePage({ onOpenCalc, rev = 0, incoming, onIncomingU
   }, [choices]);
 
   if (loadErr && !ready) return <div className="note note-err">図を読み込めませんでした：{loadErr}</div>;
-  if (!cur || !ready) return <p className="pad muted">読み込み中…</p>;
+  if (!cur || !ready) return <Loading lines={4} />;
   const spec = cur.spec;
   const edit = (f: (s: DiagramSpec) => DiagramSpec, title?: string) =>
     editDoc({ ...cur, title: title ?? cur.title, spec: f(structuredClone(spec)) });
@@ -333,6 +334,7 @@ export default function ComparePage({ onOpenCalc, rev = 0, incoming, onIncomingU
           )}
           <div className="grow" />
           <div className="seg" role="group" aria-label="エネルギーの種類">
+            <Glide />
             {(["G", "H", "E"] as const).map((q) => (
               <button key={q} type="button" className={spec.qty === q ? "on" : ""} onClick={() => edit((s) => ({ ...s, qty: q }))}>Δ{q}</button>
             ))}

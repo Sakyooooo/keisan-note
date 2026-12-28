@@ -5,6 +5,7 @@ import { copyHtml, diagramDocx, diagramHtml, DOCX_TYPE } from "./docx3d";
 import { copyImage, diagramGlb } from "./export3d";
 import { downloadBytes } from "./glb";
 import { View } from "./molview";
+import { DoneLabel, Glide, useDone } from "./motion";
 
 /** Word の標準の余白で、本文に入る図の大きさ（cm） */
 const PAPER = { tate: { w: 15, h: 22 }, yoko: { w: 24.5, h: 14.5 } };
@@ -142,11 +143,12 @@ export default function DiagramFrame({ res, svgRef, fname, views, showH, structs
     setFull("css");
   };
 
+  const [done, markDone] = useDone();
   const copy = () => {
     const svg = svgRef.current;
     if (!svg) return;
     copyImage(svgToPng(svg, 3))
-      .then(() => setMsg({ text: "図を画像としてコピーしました。Word で Ctrl+V で貼り付けられます" }))
+      .then(() => { markDone("img"); setMsg({ text: "図を画像としてコピーしました。Word で Ctrl+V で貼り付けられます" }); })
       .catch((e) => setMsg({ text: `コピーできませんでした：${String((e as Error).message || e)}`, err: true }));
   };
 
@@ -164,6 +166,7 @@ export default function DiagramFrame({ res, svgRef, fname, views, showH, structs
       const html = ready.current || await diagramHtml(svg, res, views, showH, PAPER[paper], new Uint8Array(await (await svgToPng(svg, 2)).arrayBuffer()));
       if (copyHtml(html, fname)) {
         ready.current = null;
+        markDone("3d");
         setMsg({ text: "コピーしました。貼りたい Word の文書で Ctrl+V を押してください", long: true });
       } else {
         ready.current = html;
@@ -204,19 +207,20 @@ export default function DiagramFrame({ res, svgRef, fname, views, showH, structs
         </button>
         {res.states.length >= 5 && (
           <span className="seg" role="group" aria-label="図の分け方">
+            <Glide />
             <button type="button" className={rows === 1 ? "on" : ""} aria-pressed={rows === 1} onClick={() => onRows(1)} title="図を分けずに横へ並べます">1 段</button>
             <button type="button" className={rows === 2 ? "on" : ""} aria-pressed={rows === 2} onClick={() => onRows(2)} title="図を上下 2 つに分けます。下は上の最後の段から続きます">上下 2 段</button>
           </span>
         )}
         <span className="ediag-sep" aria-hidden="true" />
         <span className="muted small">Word に貼る：</span>
-        <button type="button" onClick={copy} title="図を高解像度の画像（PNG）としてコピーします。Word・PowerPoint で Ctrl+V">画像をコピー</button>
+        <button type="button" onClick={copy} title="図を高解像度の画像（PNG）としてコピーします。Word・PowerPoint で Ctrl+V"><DoneLabel on={done === "img"}>画像をコピー</DoneLabel></button>
         <button type="button" onClick={() => svgRef.current && downloadSvg(svgRef.current, fname)}
           title="拡大しても荒れない図（SVG）を保存します。Word の「挿入 → 画像」で入れられます">SVG</button>
         <button type="button" onClick={() => svgRef.current && downloadPng(svgRef.current, fname)} title="画像（PNG）を保存します">PNG</button>
         {hasMol && (
           <button type="button" onClick={copy3d} disabled={!!busy} title="構造をマウスで回せる 3D モデルのまま、エネルギー図をコピーします。貼りたい Word の文書で Ctrl+V を押すだけです。1 つのグループとして入るので、まとめて動かしたり大きさを変えたりできます">
-            {busy === "copy" ? "コピー中…" : "回せる図をコピー"}
+            <DoneLabel on={done === "3d"}>{busy === "copy" ? "コピー中…" : "回せる図をコピー"}</DoneLabel>
           </button>
         )}
         {hasMol && (
