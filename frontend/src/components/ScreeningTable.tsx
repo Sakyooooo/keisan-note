@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { AutoSystem, ScreenRow } from "../api";
+import { kcal } from "../format";
 import { Glide } from "./motion";
 
 /** 出発状態 → TS の1段だけの反応（置換基違い・基質違いのスクリーニング）を、フォルダごとに1つの表にまとめる。 */
@@ -7,7 +8,6 @@ import { Glide } from "./motion";
 type Row = ScreenRow & { sys: AutoSystem; sysMissing: string[] };
 type SortKey = "dG" | "complex" | "substrate";
 
-const KCAL = (v: number | null) => (v === null ? "—" : (v < 0 ? "−" : "") + Math.abs(v).toFixed(1));
 const names = (xs: (string | null)[]) => xs.filter(Boolean).join(" + ") || "—";
 
 export default function ScreeningTables({ systems, onOpenCalc, onDiagram }: {
@@ -111,7 +111,7 @@ function Group({ folder, rows, onOpenCalc, onDiagram }: {
                       : <a href="#" onClick={open(r.ts_id)}>{r.ts}</a>}
                     {miss.length > 0 && <div className="small warn-text">{miss.join("、")}</div>}
                   </td>
-                  <td className={`num mono ${best ? "ok-strong" : ""}`}>{ok ? KCAL(r.dG) : "—"}</td>
+                  <td className={`num mono ${best ? "ok-strong" : ""}`}>{ok ? kcal(r.dG) : "—"}</td>
                   <td className="bar-col">{ok && <div className={`screen-bar ${best ? "best" : ""}`} style={{ width: `${w}%` }} />}</td>
                   <td className="num mono muted">{ok ? (best ? "0.0" : "+" + ((r.dG as number) - min).toFixed(1)) : ""}</td>
                   <td className="num mono">{ok && r.imag !== null ? `${Math.abs(Math.round(r.imag))}i` : "—"}</td>

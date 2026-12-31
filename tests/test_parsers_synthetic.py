@@ -183,3 +183,94 @@ def jobs(text):
 ])
 def test_sh_jobs(text, want):
     assert jobs(text) == want
+
+
+# ---- NICS・収束・d 関数・軌道 ----
+
+def tilted_ring(deg):
+    """z 軸から deg 度傾いた 6 員環（炭素）と、その法線の上の Bq 3 個（中心と上下 1 Å）。法線も返す。"""
+    import math
+    c, s = math.cos(math.radians(deg)), math.sin(math.radians(deg))
+    rot = lambda x, y, z: (c * x + s * z, y, -s * x + c * z)
+    ring = [(6, *rot(1.39 * math.cos(k * math.pi / 3), 1.39 * math.sin(k * math.pi / 3), 0.0)) for k in range(6)]
+    return ring + [(0, *rot(0.0, 0.0, z)) for z in (0.0, 1.0, -1.0)], rot(0.0, 0.0, 1.0)
+
+
+def oriented(atoms, kind="Input"):
+    rows = "".join(f"{i:7d}{z:11d}           0     {x:12.6f}{y:12.6f}{w:12.6f}\n" for i, (z, x, y, w) in enumerate(atoms, 1))
+    return f"                          {kind} orientation:                          \n" + DASH + " Center\n Number\n" + DASH + rows + DASH
+
+
+def shielding(atoms, n, para, perp):
+    """法線 n の方向が para、それに垂直な方向が perp のテンソル（Gaussian の並べ方）"""
+    out = " SCF GIAO Magnetic shielding tensor (ppm):\n"
+    t = [[(para - perp) * n[a] * n[b] + (perp if a == b else 0.0) for b in range(3)] for a in range(3)]
+    for i, (z, *_) in enumerate(atoms, 1):
+        out += f"{i:7d}  {'Bq' if z == 0 else 'C ':2s}   Isotropic = {(para + 2 * perp) / 3:10.4f}   Anisotropy = {para - perp:10.4f}\n"
+        out += "".join("   " + "   ".join(f"{'XYZ'[b]}{'XYZ'[a]}={t[a][b]:10.4f}" for b in range(3)) + "\n" for a in range(3))
+        out += "   Eigenvalues:     1.0000     2.0000     3.0000\n"
+    return out
+
+
+@pytest.mark.parametrize("deg", [0, 9, 60])
+def test_nics_zz_is_along_the_ring_normal(tmp_path, deg):
+    """環が log の z 軸に対して傾いていても、NICS(zz) は環の法線方向の成分にすること。"""
+    atoms, n = tilted_ring(deg)
+    atoms.append((9, *(3.2 * x + 0.1 for x in n)))  # 環の上にいる別の原子（対イオンなど）は、環の原子に数えない
+    text = job("#p nmr=giao b3lyp/6-31g(d) nosymm", -230.0, extra=oriented(atoms) + shielding(atoms, n, 30.0, -12.0))
+    bq = [x for x in parse_log(write(tmp_path, text))["nmr"] if x["el"] == "Bq"]
+    assert len(bq) == 3
+    for x in bq:
+        assert x["axis"] == "normal" and abs(x["zz"] - 30.0) < 0.001 and x["iso"] == 2.0
+
+
+def test_nics_without_a_normal_keeps_the_log_axis(tmp_path):
+    """向きが決められないとき（Bq が 1 個、または環の面の中に並ぶ）は、log の z 軸の成分のままにして、その印を付けること。"""
+    atoms, n = tilted_ring(30)
+    single = atoms[:7]
+    in_plane = atoms[:7] + [(0, 0.0, 1.0, 0.0), (0, 0.0, 2.0, 0.0)]
+    for case in (single, in_plane):
+        text = job("#p nmr=giao b3lyp/6-31g(d) nosymm", -230.0, extra=oriented(case) + shielding(case, n, 30.0, -12.0))
+        bq = [x for x in parse_log(write(tmp_path, text))["nmr"] if x["el"] == "Bq"]
+        assert [x["axis"] for x in bq] == ["z"] * len(bq)
+        assert abs(bq[0]["zz"] - (42.0 * n[2] ** 2 - 12.0)) < 0.001
+
+
+def conv(force, ok, pred="-1.500000D-04"):
+    return ("         Item               Value     Threshold  Converged?\n"
+            f" Maximum Force            {force:.6f}     0.000450     {ok}\n RMS     Force            0.000100     0.000300     YES\n"
+            " Maximum Displacement     0.050000     0.001800     NO \n RMS     Displacement     0.010000     0.001200     NO \n"
+            f" Predicted change in Energy={pred}\n")
+
+
+def test_freq_convergence_table_is_not_an_opt_step(tmp_path):
+    """振動計算が出す収束の表は、最適化のステップに数えず、力の確認として別に読むこと。"""
+    opt = job("#p opt freq b3lyp/6-31g(d)", -76.4, extra=conv(0.0001, "YES", "-1.0D-08"), end=END) + NEXT
+    freq = job("#N Geom=AllCheck Guess=TCheck SCRF=Check GenChk RB3LYP/6-31G(d) Freq", -76.4,
+               extra=freq_block([1600.0, 3600.0, 3700.0], -76.39, -76.37) + conv(0.0015, "NO"))
+    r = parse_log(write(tmp_path, opt + freq))
+    assert len(r["opt_steps"]) == 1 and r["opt_steps"][0]["max_force"] == 0.0001
+    assert r["freq_conv"]["flags"] == [False, True, False, False] and r["freq_conv"]["max_force"] == 0.0015
+    assert abs(r["freq_conv"]["predicted"] + 1.5e-4) < 1e-12
+
+
+def test_d_function_type(tmp_path):
+    for text, want in ((" Standard basis: 6-31G(d) (6D, 7F)\n", "6D"), (" General basis read from cards:  (5D, 7F)\n", "5D"), ("", None)):
+        assert parse_log(write(tmp_path, job("#p b3lyp/6-31g(d)", -76.4, extra=text)))["d_type"] == want
+
+
+def test_orbitals_of_an_unfinished_optimization(tmp_path):
+    """途中で止まった最適化では、軌道は最初の構造、E は最後の構造のものになる。そのことが分かるようにすること。"""
+    more = geometry(0.1) + " SCF Done:  E(RB3LYP) =  -76.410000000     A.U. after   10 cycles\n"
+    stopped = parse_log(write(tmp_path, job("#p opt b3lyp/6-31g(d)", -76.4, extra=more, end="")))
+    assert stopped["e_scf"] == -76.41 and stopped["mo_not_last"]
+    pop = " Alpha  occ. eigenvalues --  -19.10000  -1.00000  -0.50000  -0.35000  -0.28000\n Alpha virt. eigenvalues --    0.07000\n"
+    done = parse_log(write(tmp_path, job("#p opt b3lyp/6-31g(d)", -76.4, extra=more + pop)))
+    assert not done["mo_not_last"] and done["homo_energy"] == -0.28
+
+
+def test_last_structure_when_a_later_job_has_no_symmetry(tmp_path):
+    """nosymm の計算には Standard orientation が出ない。前の計算の古い構造を残さないこと。"""
+    second = job("#p b3lyp/6-31g(d) nosymm", -76.5).replace("Standard", "Input").replace(f"{0.761:12.6f}", f"{0.800:12.6f}", 1)
+    r = parse_log(write(tmp_path, job("#p opt b3lyp/6-31g(d)", -76.4) + NEXT + second))
+    assert r["geometry_kind"] == "input" and r["geometry"][1]["y"] == 0.8

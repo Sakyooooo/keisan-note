@@ -1,5 +1,6 @@
 import { forwardRef, useRef, useState } from "react";
 import { DiagramResult } from "../api";
+import { kcal } from "../format";
 import { Atom, atomColor, atomRadius, dragRotate, isMetal, project, Projected, View, viewMat } from "./molview";
 
 // 反応エネルギー図（SVG）。手で作った energy_diagram と同じ形：段ごとの横線・点線の連結・上に値・下にラベル。
@@ -284,7 +285,7 @@ const EnergyDiagram = forwardRef<SVGSVGElement, Props>(function EnergyDiagram(
       cx: (i: number) => M.l + slot * (i - pts[0].i + 0.5) };
   });
   const ylabel = res.label;
-  const fmt = (v: number) => (v < 0 ? "−" : "") + Math.abs(v).toFixed(1);
+  const fmt = (v: number) => kcal(v);
 
   return (
     <svg ref={setRef} onPointerMove={interactive ? onMove : undefined} onPointerUp={interactive ? onUp : undefined} onPointerCancel={interactive ? onUp : undefined} viewBox={view ? `${view.x} ${view.y} ${view.w} ${view.h}` : `0 0 ${W} ${H}`} data-full={`0 0 ${W} ${H}`} xmlns="http://www.w3.org/2000/svg" className="ediag" role="img"

@@ -30,8 +30,11 @@ export const MULT: Record<number, string> = { 1: "一重項", 2: "二重項", 3:
 export function minus(n: number | null | undefined, digits?: number) {
   if (n === null || n === undefined) return "—";
   const s = digits !== undefined ? Math.abs(n).toFixed(digits) : String(Math.abs(n));
-  return (n < 0 ? "−" : "") + s;
+  return (n < 0 && Number(s) !== 0 ? "−" : "") + s; // 丸めて 0 になる値は「−0.0」にしない
 }
+
+/** kcal/mol の値（小数 1 桁）。反応エネルギー図・表で共通 */
+export const kcal = (v: number | null | undefined) => minus(v, 1);
 
 export function charge(c: number | null) {
   if (c === null || c === undefined) return "?";
@@ -52,12 +55,13 @@ export function bytes(n: number) {
 
 export function duration(s: number | null | undefined) {
   if (!s) return "—";
+  s = s < 3600 ? Math.round(s) : s; // 59.6 秒を「60秒」にしない
   const d = Math.floor(s / 86400);
   const h = Math.floor((s % 86400) / 3600);
   const m = Math.floor((s % 3600) / 60);
   if (d > 0) return `${d}日${h}時間`;
   if (h > 0) return `${h}時間${m}分`;
-  return `${m}分${Math.round(s % 60)}秒`;
+  return `${m}分${s % 60}秒`;
 }
 
 export function dateFromEpoch(t: number) {

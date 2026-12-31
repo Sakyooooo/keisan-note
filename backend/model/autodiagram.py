@@ -370,6 +370,22 @@ def _split_isomers(slot):
     return out
 
 
+def _match_d_type(slots, prefer=frozenset()) -> None:
+    """同じ分子に d 関数の数え方（5D / 6D）が違う計算があれば、いちばん大きい化学種（錯体など）と同じほうだけを残す。
+    6D の計算は G がいつも低く出るので、そのままでは条件のそろわないほうが選ばれてしまう。「この計算を使う」と指定した計算は残す。"""
+    from .compare import d_type
+    for big in sorted(slots, key=lambda s: -s.size):
+        ref = Counter(d for r in big.usable() if (d := d_type(r))).most_common(1)
+        if ref:
+            break
+    else:
+        return
+    want = ref[0][0]
+    for s in slots:
+        ok = {r["n_imag"] for r in s.usable() if d_type(r) == want}
+        s.calcs = [r for r in s.calcs if r["key"] in prefer or not (_usable(r) and r["n_imag"] in ok and d_type(r) not in (want, None))]
+
+
 def _slot_sig(slot):
     """枠の代表の指紋（使える安定構造 → 使える計算 → 構造のある計算の順に選ぶ）"""
     if not hasattr(slot, "_sig"):
@@ -518,6 +534,7 @@ def _find_systems(conn, raw, fb=None) -> list[dict]:
         sl = [sub for s0 in slots.values() for sub in _split_isomers(s0)]
         # 使える計算か、取ってくれば使えそうな計算がある枠だけ
         sl = [s for s in sl if s.calcs]
+        _match_d_type(sl, prefer)
         if len(sl) < 2:
             continue
         by_total: dict[tuple, list] = {}

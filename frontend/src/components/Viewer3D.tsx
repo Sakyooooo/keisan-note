@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import * as $3Dmol from "3dmol";
 import { api, Atom } from "../api";
+import { minus } from "../format";
 import { Fchk, moName } from "../orbital/fchk";
 import { fchkKey, FchkRef, loadFchk, orbitalCube } from "../orbital/compute";
 import { angle, atomName, dihedral, dist } from "./geom";
@@ -41,7 +42,7 @@ function orbitalOptions(f: Fchk) {
     const items = [];
     for (let k = Math.min(f.nmo, top + 10); k >= Math.max(1, (spin === "alpha" ? Math.min(f.nb, f.na) : top) - 9); k--) {
       const e = E[k - 1];
-      items.push({ value: `calc:${spin}:${k}`, label: `${moName(f, spin, k)}（${e !== undefined ? (e * HARTREE_EV).toFixed(2).replace("-", "−") + " eV、" : ""}MO ${k}）` });
+      items.push({ value: `calc:${spin}:${k}`, label: `${moName(f, spin, k)}（${e !== undefined ? minus(e * HARTREE_EV, 2) + " eV、" : ""}MO ${k}）` });
     }
     groups.push({ label: spins.length > 1 ? (spin === "alpha" ? "α 軌道" : "β 軌道") : "軌道", items });
   }
@@ -79,7 +80,7 @@ export function measurements(atoms: Atom[], picks: number[]) {
       out.push({ kind: "角度", label: `${n(picks[k])}–${n(picks[k + 1])}–${n(picks[k + 2])}`, value: `${angle(A[k], A[k + 1], A[k + 2]).toFixed(1)}°` });
   }
   if (picks.length === 4)
-    out.push({ kind: "二面角", label: picks.map(n).join("–"), value: `${dihedral(A[0], A[1], A[2], A[3]).toFixed(1)}°` });
+    out.push({ kind: "二面角", label: picks.map(n).join("–"), value: `${minus(dihedral(A[0], A[1], A[2], A[3]), 1)}°` });
   if (picks.length === 3)
     out.push({ kind: "距離", label: `${n(picks[0])}–${n(picks[2])}`, value: `${dist(A[0], A[2]).toFixed(3)} Å` });
   return out;

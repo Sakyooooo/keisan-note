@@ -286,7 +286,7 @@ class Assembler:
 
         c["e_scf"] = log.get("e_scf") if log.get("e_scf") is not None else fk.get("scf_energy") or fk.get("total_energy")
         c["scf_method"] = log.get("scf_method") or (fk.get("method") if fk else None)
-        for k in ("zpe", "h", "g", "n_imag", "lowest_freq", "s2_before", "s2_after", "temperature", "pressure"):
+        for k in ("zpe", "h", "g", "n_imag", "lowest_freq", "s2_before", "s2_after", "temperature", "pressure", "d_type"):
             c[k] = log.get(k)
         if c["s2_after"] is None and fk.get("s2") is not None:
             c["s2_after"] = fk.get("s2")
@@ -558,7 +558,8 @@ def _build(conn: sqlite3.Connection) -> None:
             "steps": (c["_log"] or {}).get("steps"), "version": (c["_log"] or {}).get("version"),
             "run_date": (c["_log"] or {}).get("run_date"), "beta_homo_energy": (c["_log"] or {}).get("beta_homo_energy"),
             "beta_lumo_energy": (c["_log"] or {}).get("beta_lumo_energy"), "tail": (c["_log"] or {}).get("truncated_tail"),
-            "orb": _orb_info(c),
+            "orb": _orb_info(c), "mo_not_last": bool((c["_log"] or {}).get("mo_not_last")),
+            "freq_conv": (c["_log"] or {}).get("freq_conv"),
             "program": c["program"], "error_module": (c["_log"] or {}).get("error_module"),
             "moinp": c["oldchk"] if c["program"] == "orca" else None, "xyzfile": c.get("xyzfile"),
         }
@@ -568,16 +569,16 @@ def _build(conn: sqlite3.Connection) -> None:
             basis_map, ecp_map, main_basis, solvent_model, solvent, dispersion, charge, multiplicity, title, status,
             error_link, status_hint, n_atoms, formula, e_scf, scf_method, zpe, h, g, n_imag, lowest_freq, s2_before,
             s2_after, homo_index, homo_energy, lumo_energy, cpu_time_s, elapsed_s, finished_at, elapstim_req_s,
-            temperature, pressure, memo, is_representative, is_copy, summary, structure_json, structure_source,
+            temperature, pressure, d_type, memo, is_representative, is_copy, summary, structure_json, structure_source,
             detail_json, sort_time)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (cid, c["key"], c["name"], c["display_name"], c["dir"], c.get("group_id"), c["chk"], c["oldchk"], c["route"],
              json.dumps(c["job_types"]), c["method"], json.dumps(c["basis_map"]), json.dumps(c["ecp_map"]),
              c["main_basis"], c["solvent_model"], c["solvent"], c["dispersion"], c["charge"], c["multiplicity"],
              c["title"], c["status"], c["error_link"], c["status_hint"], c["n_atoms"], c["formula"], c["e_scf"],
              c["scf_method"], c["zpe"], c["h"], c["g"], c["n_imag"], c["lowest_freq"], c["s2_before"], c["s2_after"],
              c["homo_index"], c["homo_energy"], c["lumo_energy"], c["cpu_time_s"], c["elapsed_s"], c["finished_at"],
-             c["elapstim_req_s"], c["temperature"], c["pressure"], notes.get(c["key"]), c.get("is_representative", 0),
+             c["elapstim_req_s"], c["temperature"], c["pressure"], c["d_type"], notes.get(c["key"]), c.get("is_representative", 0),
              1 if c["is_copy"] else 0, c["summary"], json.dumps(c["structure"]) if c["structure"] else None,
              c["structure_source"], json.dumps(detail, ensure_ascii=False), c["sort_time"]))
         for f, role in c["files"]:
@@ -595,8 +596,8 @@ def _build(conn: sqlite3.Connection) -> None:
             "INSERT INTO frequencies(calc_id, idx, freq, ir_intensity, raman) VALUES (?,?,?,?,NULL)",
             [(cid, i + 1, fr, ir[i] if i < len(ir) else None) for i, fr in enumerate(c["frequencies"])])
         conn.executemany(
-            "INSERT INTO nics_points(calc_id, atom_index, iso, aniso, zz) VALUES (?,?,?,?,?)",
-            [(cid, n["atom_index"], n["iso"], n["aniso"], n.get("zz")) for n in c["nmr"] if n.get("el") == "Bq"])
+            "INSERT INTO nics_points(calc_id, atom_index, iso, aniso, zz, axis) VALUES (?,?,?,?,?,?)",
+            [(cid, n["atom_index"], n["iso"], n["aniso"], n.get("zz"), n.get("axis")) for n in c["nmr"] if n.get("el") == "Bq"])
     for e in edges:
         conn.execute("INSERT INTO edges(parent_id, child_id, kind, confidence, confirmed_by_user, note) VALUES (?,?,?,?,?,?)",
                      (id_of[e["parent"]], id_of[e["child"]], e["kind"], e["confidence"], e.get("confirmed_by_user", 0), e.get("note")))

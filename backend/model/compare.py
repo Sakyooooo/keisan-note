@@ -13,6 +13,8 @@ import time
 from collections import Counter
 from pathlib import Path
 
+from .summary import force_not_converged, force_text, minus
+
 HARTREE = 627.5095          # kcal/mol
 R_KCAL = 0.0019872043       # kcal/(mol K)
 R_LATM = 0.082057366        # L atm/(mol K)
@@ -63,14 +65,33 @@ def elem_basis(r) -> dict:
     return {e: b for e, b in out.items() if not els or e in els}
 
 
+# d 関数を持たない基底（この基底だけの計算では 5D・6D の違いは関係ない）
+_NO_D = re.compile(r"(sto-\dg|[346]-[23]1\d?\+{0,2}g)$")
+
+
+def d_type(r) -> str | None:
+    """重原子の d 関数の数え方（5D / 6D）。Gaussian は基底の指定のしかたで既定が変わり、m06l/6-31g(d) は 6D、
+    gen・genecp に書いた同じ 6-31G(d) は 5D になる。6D のほうが関数が多く E が低く出るので、混ぜて差をとれない。
+    log から分からないときと、d 関数がない計算（水素だけの分子など）は None。"""
+    if not r["d_type"]:
+        return None
+    heavy = {b for e, b in elem_basis(r).items() if e not in ("H", "He")}
+    return None if not heavy or all(_NO_D.match(b) for b in heavy) else r["d_type"]
+
+
+def _same_d(a, b) -> bool:
+    da, db = d_type(a), d_type(b)
+    return da is None or db is None or da == db
+
+
 def _cond(r) -> tuple:
     return ((r["method"] or "").lower(), (r["solvent_model"] or "").lower(), (r["solvent"] or "").lower(),
             (r["dispersion"] or "").lower())
 
 
 def compatible(a, b) -> bool:
-    """汎関数・溶媒・分散補正が同じで、共通する元素の基底がすべて同じ。"""
-    if _cond(a) != _cond(b):
+    """汎関数・溶媒・分散補正が同じで、共通する元素の基底（d 関数の数え方も）がすべて同じ。"""
+    if _cond(a) != _cond(b) or not _same_d(a, b):
         return False
     ea, eb = elem_basis(a), elem_basis(b)
     return all(ea[e] == eb[e] for e in set(ea) & set(eb))
@@ -457,6 +478,22 @@ def checks(conn, states, rows: dict, qty: str, notes: list[str]) -> list[dict]:
                     odd.append(f"{r['display_name']}（{e} = {_pretty_b(b)}、ほかは {_pretty_b(major)}）")
         add(False, "基底", "そろっていない：" + "、".join(sorted(set(odd))))
 
+    by_d: dict = {}
+    for r in used:
+        if d_type(r):
+            by_d.setdefault(d_type(r), set()).add(r["key"])
+    if len(by_d) > 1:
+        # 6D の計算がどの状態にも同じ数だけあれば、差をとると消える
+        per_state = {tuple(sorted(it["key"] for it in s["items"] if it["key"] in by_d["6D"])) for s in states}
+        many = d_type(max((r for r in used if d_type(r)), key=lambda r: r["n_atoms"] or 0))  # いちばん大きい化学種に合わせる
+        few = next(d for d in by_d if d != many)
+        name = lambda d: "、".join(sorted(rows[k]["display_name"] for k in by_d[d]))
+        add(len(per_state) == 1, "d 関数の数", f"基底の名前は同じでも、{name(few)} は {few}、ほかは {many}。"
+            + ("どの状態にも同じだけ入っているので、差には影響しない" if len(per_state) == 1 else
+               "6D のほうが関数が多く E が低く出るので、差に数 kcal/mol のずれが入ることがある。"
+               f"{few} の計算を、route に {many} 7F を足して計算し直すとそろう"))
+    d_mixed = len(by_d) > 1
+
     sol = uniq(_solv_text)
     disp = uniq(lambda r: r["dispersion"] or "なし")
     add(len(sol) == 1 and len(disp) == 1, "溶媒・分散補正",
@@ -481,10 +518,10 @@ def checks(conn, states, rows: dict, qty: str, notes: list[str]) -> list[dict]:
                 nofreq.append(r["display_name"])
             elif n == 1:
                 (not_ts if imag_limit(r) == SMALL_IMAG_OPT else ts_imag).append(
-                    f"{r['display_name']}（{r['lowest_freq']:.0f} cm⁻¹）" if r["lowest_freq"] else r["display_name"])
+                    f"{r['display_name']}（{minus(r['lowest_freq'], 0)} cm⁻¹）" if r["lowest_freq"] else r["display_name"])
             elif n > 1:
                 bad_imag.append(f"{r['display_name']}（{n} 本）")
-    small = sorted({f"{r['display_name']}（{', '.join(f'{f:.0f}' for f in r['small_imag'])} cm⁻¹）"
+    small = sorted({f"{r['display_name']}（{', '.join(minus(f, 0) for f in r['small_imag'])} cm⁻¹）"
                     for s in states for it in s["items"] if (r := rows.get(it["key"])) is not None and r.get("small_imag")})
     if small:
         add(True, "小さい虚振動", f"{SMALL_IMAG:.0f} cm⁻¹ 未満（TS を探す計算でない最適化では {SMALL_IMAG_OPT:.0f} cm⁻¹ 未満）は数えていない：" + "、".join(small))
@@ -523,7 +560,7 @@ def checks(conn, states, rows: dict, qty: str, notes: list[str]) -> list[dict]:
         add(False, "終了状態", "正常終了していない：" + "、".join(notnormal))
 
     # 同じ化学種で条件がそろう別の計算があれば知らせる
-    if mixed or len(meth) > 1:
+    if mixed or len(meth) > 1 or d_mixed:
         major_row = max(used, key=lambda r: sum(compatible(x, r) for x in used))
         for r in used:
             if not compatible(r, major_row):
@@ -540,12 +577,16 @@ def checks(conn, states, rows: dict, qty: str, notes: list[str]) -> list[dict]:
             jt = json.loads(r["job_types"] or "[]")
         except ValueError:
             jt = []
-        if jt == ["freq"]:
+        fc = (json.loads(r["detail_json"] or "{}") or {}).get("freq_conv")
+        if force_not_converged(fc):
+            add(False, "構造の収束", f"{r['display_name']} は、振動計算で求め直した力が収束の基準に届いていない（{force_text(fc)}）")
+        elif jt == ["freq"]:
             for p in conn.execute("SELECT p.display_name, p.status FROM edges e JOIN calculations p ON p.id=e.parent_id "
                                   "WHERE e.child_id=?", (r["id"],)):
                 if p["status"] != "normal":
-                    add(False, "構造の確認", f"{r['display_name']} は {p['display_name']} の構造で freq を計算。"
-                        f"{p['display_name']} の正常終了した log が手元にないため、最適化の収束は未確認")
+                    add(bool(fc), "構造の確認", f"{r['display_name']} は {p['display_name']} の構造で freq を計算。"
+                        f"{p['display_name']} の正常終了した log は手元にない。" +
+                        ("振動計算で求め直した力は収束の基準を満たしている" if fc else "振動計算の収束の表もないので、最適化の収束は未確認"))
                     break
 
     for n in notes:
@@ -584,9 +625,9 @@ def spin_pairs(conn) -> list[dict]:
     rows = [r for r in conn.execute("SELECT * FROM calculations WHERE e_scf IS NOT NULL AND formula IS NOT NULL ORDER BY key")]
     buckets: dict = {}
     for r in rows:
-        buckets.setdefault((r["formula"], r["charge"], _cond(r), _norm_basis(r["basis_map"])), {}).setdefault(r["multiplicity"], []).append(r)
+        buckets.setdefault((r["formula"], r["charge"], _cond(r), _norm_basis(r["basis_map"]), d_type(r)), {}).setdefault(r["multiplicity"], []).append(r)
     out = []
-    for (formula, charge, _c, _b), by_m in buckets.items():
+    for (formula, charge, *_), by_m in buckets.items():
         ms = sorted(m for m in by_m if m)
         if len(ms) < 2:
             continue
@@ -601,8 +642,10 @@ def spin_pairs(conn) -> list[dict]:
                 "high": {"id": hi["id"], "name": hi["display_name"], "mult": ms[1], "status": hi["status"],
                          "s2": hi["s2_before"], "s2_after": hi["s2_after"]},
                 "delta": (hi["e_scf"] - lo["e_scf"]) * HARTREE,
+                # 両方に G があり、温度・圧力も同じなら ΔG も出す
+                "delta_g": (hi["g"] - lo["g"]) * HARTREE if lo["g"] is not None and hi["g"] is not None
+                           and (lo["temperature"], lo["pressure"]) == (hi["temperature"], hi["pressure"]) else None,
                 "provisional": lo["status"] != "normal" or hi["status"] != "normal",
-                "has_g": lo["g"] is not None and hi["g"] is not None,
                 "differs": differs,  # 結合のつながり方が違う（別の異性体かもしれない）
             })
     out.sort(key=lambda x: (x["provisional"], x["group"]))

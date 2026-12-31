@@ -1,6 +1,6 @@
 import { Fragment, useMemo, useRef, useState } from "react";
 import { FolderData, FolderGroup, GroupDetail } from "../api";
-import { charge, jobKind, STATUS, statusLabel } from "../format";
+import { charge, jobKind, minus, STATUS, statusLabel } from "../format";
 import LineagePanel from "./LineagePanel";
 import LabelEdit, { MarkDot } from "./LabelEdit";
 import { Label, labelId, Labels, MARKS } from "../labels";
@@ -40,7 +40,7 @@ function sectionsOf(gs: FolderGroup[]): [string, FolderGroup[]][] {
 
 type Sort = "name" | "updated";
 
-const E6 = (v: number) => (v < 0 ? "−" : "") + Math.abs(v).toFixed(6);
+const E6 = (v: number) => minus(v, 6);
 const DAY = (t: number) => { const d = new Date(t * 1000); return `${d.getMonth() + 1}/${d.getDate()}`; };
 
 /** フォルダの一覧：分子（グループ）ごとに 1 行。行を押すとその場で系譜が開く */
@@ -143,7 +143,7 @@ export default function FolderPanel({ data, loading, openId, gd, selected, onTog
           </td>
           <td className="num small">
             {r?.n_imag === null || r?.n_imag === undefined ? "—" : r.n_imag === 0 ? "0" : (
-              <span className={r.n_imag === 1 ? "" : "warn-text"} title={r.lowest_freq !== null ? `いちばん低い振動 ${r.lowest_freq} cm⁻¹` : ""}>
+              <span className={r.n_imag === 1 ? "" : "warn-text"} title={r.lowest_freq !== null ? `いちばん低い振動 ${minus(r.lowest_freq, 2)} cm⁻¹` : ""}>
                 {r.n_imag}
               </span>
             )}

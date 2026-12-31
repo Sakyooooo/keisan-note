@@ -2,13 +2,11 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { api, AutoFeedback, AutoSystem, Choice, Diagram, DiagramResult, DiagramSnapshot, DiagramSpec, FinishedCheck, specInFolder, SpinPair } from "../api";
 import { AutoSystemCard, checkBadge, FeedbackList, FinishedCheckView } from "./AutoSystemCard";
 import { parseDiagramFile, useDiagramDoc } from "./diagramDoc";
-import { MULT, STATUS, statusLabel } from "../format";
+import { kcal, minus, MULT, STATUS, statusLabel } from "../format";
 import EnergyDiagram from "./EnergyDiagram";
 import DiagramFrame from "./DiagramFrame";
 import { Glide, Loading } from "./motion";
 
-const HARTREE_FMT = (v: number | null | undefined) => (v === null || v === undefined ? "—" : (v < 0 ? "−" : "") + Math.abs(v).toFixed(6));
-const KCAL = (v: number | null | undefined) => (v === null || v === undefined ? "—" : (v < 0 ? "−" : "") + Math.abs(v).toFixed(1));
 
 const SAVED_AT = (t: number | null | undefined) =>
   t ? new Date(t * 1000).toLocaleString("ja-JP", { year: "numeric", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
@@ -28,11 +26,15 @@ function snapshotDiff(snap: DiagramSnapshot, res: DiagramResult): string[] {
       return (v0 ?? null) === null ? v1 !== null : v1 === null || Math.abs((v0 as number) - v1) > 1e-6;
     }).map((it) => it.name);
     if (changedRel || recalc.length) {
-      out.push(`${st.label}：${KCAL(a)} → ${KCAL(b)}` + (recalc.length ? `（値が変わった計算：${recalc.join("、")}）` : ""));
+      out.push(`${st.label}：${kcal(a)} → ${kcal(b)}` + (recalc.length ? `（値が変わった計算：${recalc.join("、")}）` : ""));
     }
   });
   return out;
 }
+
+/** 〈S²〉（消去前 → 消去後）。閉殻で計算した一重項には出ない */
+const s2Text = (x: SpinPair["low"]) =>
+  x.s2 === null ? "" : `・〈S²〉 ${x.s2.toFixed(3)}${x.s2_after !== null ? ` → ${x.s2_after.toFixed(3)}` : ""}`;
 
 function blankSpec(): DiagramSpec {
   return { states: [{ label: "出発", calcs: [] }], qty: "G", std1M: true, notes: [] };
@@ -343,7 +345,7 @@ export default function ComparePage({ onOpenCalc, rev = 0, incoming, onIncomingU
             <input type="checkbox" checked={spec.std1M} disabled={spec.qty !== "G"}
               onChange={(e) => edit((s) => ({ ...s, std1M: e.target.checked }))} />1 M 補正
           </label>
-          <label className="small row-wrap" title="各状態のいちばん大きい化学種の最終構造を、段の上か下の空いているほうに描きます">
+          <label className="small row-wrap" title="各状態の化学種の最終構造を、段の上か下の空いているほうに描きます">
             <input type="checkbox" checked={spec.structs !== false} onChange={(e) => edit((s) => ({ ...s, structs: e.target.checked }))} />構造を表示
           </label>
           <label className="small row-wrap" title="炭素についた水素も描く（N–H・O–H・金属ヒドリドはいつも描きます）">
@@ -465,10 +467,10 @@ export default function ComparePage({ onOpenCalc, rev = 0, incoming, onIncomingU
                       </div>
                       {r && r.missing.length > 0 && <div className="small warn-text">{r.missing.join("、")}</div>}
                     </td>
-                    <td className="num mono small">{HARTREE_FMT(r?.sum)}</td>
-                    <td className="num mono">{KCAL(r?.rel)}</td>
+                    <td className="num mono small">{minus(r?.sum, 6)}</td>
+                    <td className="num mono">{kcal(r?.rel)}</td>
                     <td className="small" style={{ whiteSpace: "nowrap" }}>
-                      {r?.items.map((it) => (it.n_imag === null || it.n_imag === undefined ? "—" : it.n_imag === 1 && it.lowest_freq ? `1（${Math.round(it.lowest_freq)}）` : String(it.n_imag))).join(" / ")}
+                      {r?.items.map((it) => (it.n_imag === null || it.n_imag === undefined ? "—" : it.n_imag === 1 && it.lowest_freq ? `1（${minus(Math.round(it.lowest_freq))}）` : String(it.n_imag))).join(" / ")}
                     </td>
                     <td>
                       <div style={{ display: "flex", gap: 2 }}>
@@ -551,12 +553,12 @@ export default function ComparePage({ onOpenCalc, rev = 0, incoming, onIncomingU
         <section className="card">
           <div className="card-head">
             <h2>スピン状態の比較</h2>
-            <span className="muted small">同じ組成・電荷・条件で、構造がいちばん近い一重項と三重項（電子エネルギー）</span>
+            <span className="muted small">同じ組成・電荷・条件で、構造がいちばん近い 2 つのスピン状態（一重項と三重項など）</span>
           </div>
           <div className="table-wrap">
             <table>
               <thead>
-                <tr><th>分子</th><th>低スピン</th><th>高スピン</th><th className="num">E(高) − E(低)</th></tr>
+                <tr><th>分子</th><th>低スピン</th><th>高スピン</th><th className="num">高スピン − 低スピン</th></tr>
               </thead>
               <tbody>
                 {spin.map((p, i) => (
@@ -564,22 +566,24 @@ export default function ComparePage({ onOpenCalc, rev = 0, incoming, onIncomingU
                     <td className="small">{p.group}<div className="muted">電荷 {p.charge}・{p.basis}</div></td>
                     <td className="small">
                       <a href="#" className="mono" onClick={(e) => { e.preventDefault(); onOpenCalc(p.low.id); }}>{p.low.name}</a>
-                      <div><span className={`pill tiny ${STATUS[p.low.status]?.cls}`} style={{ marginLeft: 0 }}>{statusLabel(p.low.status)}</span></div>
+                      <div><span className={`pill tiny ${STATUS[p.low.status]?.cls}`} style={{ marginLeft: 0 }}>{statusLabel(p.low.status)}</span>
+                        <span className="muted"> {MULT[p.low.mult] || `多重度${p.low.mult}`}{s2Text(p.low)}</span></div>
                     </td>
                     <td className="small">
                       <a href="#" className="mono" onClick={(e) => { e.preventDefault(); onOpenCalc(p.high.id); }}>{p.high.name}</a>
                       <div><span className={`pill tiny ${STATUS[p.high.status]?.cls}`} style={{ marginLeft: 0 }}>{statusLabel(p.high.status)}</span>
-                        {p.high.s2 !== null && <span className="muted"> 〈S²〉 {p.high.s2?.toFixed(3)}{p.high.s2_after !== null ? ` → ${p.high.s2_after?.toFixed(3)}` : ""}</span>}</div>
+                        <span className="muted"> {MULT[p.high.mult] || `多重度${p.high.mult}`}{s2Text(p.high)}</span></div>
                     </td>
-                    <td className={`num mono ${p.provisional || p.differs ? "warn-text" : ""}`}>{p.provisional ? "暫定 " : ""}{KCAL(p.delta)} kcal/mol
+                    <td className={`num mono ${p.provisional || p.differs ? "warn-text" : ""}`}>{p.provisional ? "暫定 " : ""}ΔE {kcal(p.delta)} kcal/mol
+                      {p.delta_g !== null && p.delta_g !== undefined && <div>ΔG {kcal(p.delta_g)} kcal/mol</div>}
                       {p.differs && <div className="small" title="2 つの構造で、結合している原子の組が違います。同じ組成の別の異性体を比べているかもしれません">結合のつながり方が違う</div>}</td>
                   </tr>
                 ))}
-                {spin.length === 0 && <tr><td colSpan={4} className="muted small">同じ条件の一重項・三重項の組はまだありません</td></tr>}
+                {spin.length === 0 && <tr><td colSpan={4} className="muted small">同じ条件でスピン状態の違う組はまだありません</td></tr>}
               </tbody>
             </table>
           </div>
-          <p className="pad muted small" style={{ paddingTop: 8 }}>終了行のない計算は最後の SCF エネルギーで「暫定」表示。freq がないので電子エネルギーで比べています。</p>
+          <p className="pad muted small" style={{ paddingTop: 8 }}>正の値なら低スピンのほうが安定です。ΔE は電子エネルギーの差で、両方に freq があれば ΔG も出します。正常終了していない計算は最後の SCF エネルギーで比べ、「暫定」と表示します。〈S²〉は消去前 → 消去後の値です。低スピンが一重項で 0 から大きくずれるときは開殻一重項（broken symmetry）で、E には三重項が混ざっています。</p>
         </section>
       </div>
     </div>

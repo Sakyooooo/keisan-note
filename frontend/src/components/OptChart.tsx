@@ -36,7 +36,7 @@ export default function OptChart({ steps, name }: { steps: OptStep[]; name: stri
       grid: { rows: 2, columns: 1, pattern: "independent" },
       xaxis: { title: { text: "" }, gridcolor: "#EFEFEA", anchor: "y" },
       xaxis2: { title: { text: "" }, gridcolor: "#EFEFEA", anchor: "y2", matches: "x" },
-      yaxis: { title: { text: "ΔE" }, gridcolor: "#EFEFEA", domain: [0.55, 1] },
+      yaxis: { title: { text: "ΔE (kcal/mol)" }, gridcolor: "#EFEFEA", domain: [0.55, 1] },
       yaxis2: { title: { text: "力・変位" }, type: "log", gridcolor: "#EFEFEA", domain: [0, 0.45], exponentformat: "e" },
     };
     (data[1] as any).xaxis = "x2";
