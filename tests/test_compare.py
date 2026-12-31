@@ -61,9 +61,9 @@ def test_checks_flag_optimization_with_imaginary(conn):
     ts = add(conn, "TS", _mol("NMe", "PH3"), -99.9, ts=True, lowest_freq=-400.0)
     bad = add(conn, "min", _mol("NMe", "PH3"), -99.95, n_imag=1, lowest_freq=-180.0)
     ok = compare.compute(conn, {"qty": "G", "states": [state("0", a), state("TS", ts)]})
-    assert check(ok, "虚振動")["ok"] is True and "TS（-400 cm⁻¹）" in check(ok, "虚振動")["detail"]
+    assert check(ok, "虚振動")["ok"] is True and "TS（−400 cm⁻¹）" in check(ok, "虚振動")["detail"]
     ng = compare.compute(conn, {"qty": "G", "states": [state("0", a), state("x", bad)]})
-    assert check(ng, "虚振動")["ok"] is False and "min（-180 cm⁻¹）" in check(ng, "虚振動")["detail"]
+    assert check(ng, "虚振動")["ok"] is False and "min（−180 cm⁻¹）" in check(ng, "虚振動")["detail"]
 
 
 def test_checks_flag_unknown_basis_and_mixed_ecp(conn):
@@ -232,3 +232,78 @@ def test_scp_command_for_windows():
     win = scp_commands(items, "h", "/work/", "C:\\calc\\")
     assert win.splitlines() == ['scp "h:/work/a b.log" "C:\\calc\\x\\y"', 'scp "h:/work/c.log" "C:\\calc"']
     assert scp_commands(items, "h", "/work", "/home/me/calc", windows=False).splitlines()[0] == 'scp "h:/work/a b.log" "/home/me/calc/x/y/"'
+
+
+# ---- d 関数の数え方・振動計算の収束・スピン状態の ΔG ----
+
+def test_checks_flag_mixed_d_functions(conn):
+    """基底の名前が同じでも、5D と 6D の計算が混ざっていれば知らせること。差をとると消えるときは問題にしない。"""
+    cx, ts = _mol("NMe", "PH3"), _mol("NMe", "PH3", "C2H2")
+    a, t = add(conn, "A", cx, -100.0, d_type="5D"), add(conn, "TS", ts, -119.98, ts=True, d_type="5D")
+    s6 = add(conn, "sub", _mol("C2H2", metal=False), -20.0, d_type="6D")
+    c = check(compare.compute(conn, {"states": [state("0", a, s6), state("TS", t)]}), "d 関数の数")
+    assert c["ok"] is False and "sub は 6D" in c["detail"] and "5D 7F" in c["detail"]
+    res = compare.compute(conn, {"states": [state("0", a, s6), state("1", a, s6)]})
+    assert check(res, "d 関数の数")["ok"] is True
+    # 条件のそろう計算が手元にあれば、それを勧める
+    add(conn, "sub_5d", _mol("C2H2", metal=False), -19.99, d_type="5D")
+    res = compare.compute(conn, {"states": [state("0", a, s6), state("TS", t)]})
+    assert "sub_5d" in check(res, "化学種の選び方")["detail"]
+    s5 = "Model/sub_5d"
+    labels = [c["label"] for c in compare.compute(conn, {"states": [state("0", a, s5), state("TS", t)]})["checks"]]
+    assert "d 関数の数" not in labels
+    # d 関数を持たない基底では関係ない
+    conn.execute("UPDATE calculations SET basis_map=? WHERE name='sub'", (json.dumps({"*": "6-31g"}),))
+    row = conn.execute("SELECT * FROM calculations WHERE name='sub'").fetchone()
+    assert compare.d_type(row) is None
+
+
+def test_auto_diagram_prefers_the_same_d_functions(conn):
+    """小さい分子に 5D と 6D の計算があれば、G の低い 6D ではなく、錯体と同じ 5D のほうを自動の図に使うこと。"""
+    add(conn, "A", _mol("NMe", "PH3", "PH3"), -100.0, d_type="5D")
+    add(conn, "TS", _mol("NMe", "PH3", "C2H2"), -79.95, ts=True, d_type="5D")
+    add(conn, "PH3", _mol("PH3", metal=False), -40.0, d_type="5D")
+    add(conn, "ace_6d", _mol("C2H2", metal=False), -20.01, d_type="6D")
+    used = lambda: {k for s in find_systems(conn) for st in s["spec"]["states"] for k in st["calcs"]}
+    assert "Model/ace_6d" in used()  # ほかになければ 6D のものでも図は作る（条件チェックで知らせる）
+    add(conn, "ace_5d", _mol("C2H2", metal=False), -20.0, d_type="5D")
+    assert "Model/ace_5d" in used() and "Model/ace_6d" not in used()
+
+
+def test_checks_use_the_forces_of_the_freq(conn):
+    ok = {"flags": [True, True, False, False], "max_force": 0.0001, "predicted": -1e-7}
+    ng = {"flags": [False, True, False, False], "max_force": 0.0015, "predicted": -1.9e-4}
+    a = add(conn, "A", _mol("NMe", "PH3"), -100.0, detail_json=json.dumps({"freq_conv": ok}))
+    b = add(conn, "B", _mol("NMe", "PH3"), -100.0, detail_json=json.dumps({"freq_conv": ng}))
+    c = check(compare.compute(conn, {"states": [state("0", a), state("1", b)]}), "構造の収束")
+    assert c["ok"] is False and c["detail"].startswith("B は") and "0.001500" in c["detail"] and "0.12 kcal/mol" in c["detail"]
+    assert "構造の収束" not in [c["label"] for c in compare.compute(conn, {"states": [state("0", a)]})["checks"]]
+
+
+def test_spin_pair_has_delta_g_when_both_have_freq(conn):
+    mol = _mol("NMe", "PH3")
+    add(conn, "s", mol, -100.02, e_scf=-100.00)
+    add(conn, "t", mol, None, e_scf=-99.98, multiplicity=3)
+    assert compare.spin_pairs(conn)[0]["delta_g"] is None
+    conn.execute("UPDATE calculations SET g=-100.01 WHERE name='t'")
+    p = compare.spin_pairs(conn)[0]
+    assert abs(p["delta_g"] - 0.01 * KCAL) < 1e-6 and abs(p["delta"] - 0.02 * KCAL) < 1e-6
+
+
+def test_spin_contamination_uses_the_value_before_annihilation():
+    from backend.model.summary import cautions
+    c = {"key": "a", "multiplicity": 1, "s2_before": 1.0163, "s2_after": 0.05, "job_types": []}
+    assert any("1.0163" in x for x in cautions(c, []))
+    assert not cautions({**c, "s2_before": 0.0, "s2_after": 0.0}, [])
+
+
+def test_older_index_gets_the_new_columns(tmp_path):
+    p = tmp_path / "old.sqlite"
+    c = db.connect(tmp_path, p)
+    c.execute("ALTER TABLE calculations DROP COLUMN d_type")
+    c.execute("ALTER TABLE nics_points DROP COLUMN axis")
+    c.commit()
+    c.close()
+    c = db.connect(tmp_path, p)
+    assert "d_type" in {r[1] for r in c.execute("PRAGMA table_info(calculations)")}
+    assert "axis" in {r[1] for r in c.execute("PRAGMA table_info(nics_points)")}

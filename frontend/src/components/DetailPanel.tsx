@@ -98,13 +98,15 @@ export default function DetailPanel({ calcId, rev, groups, onSelect, onChanged }
   };
 
   const nBq = d.detail?.n_bq || 0;
+  // α と β の軌道が別々の計算（開殻と、非制限で解いた一重項）は、分けて出す
+  const splitSpin = !!d.detail.orb?.open_shell || (!!d.detail.orb?.unrestricted && d.detail.beta_homo_energy != null);
   return (
     <aside className="card detail" data-tour="detail">
       <div key={d.id} className="detail-head detail-in">
         <h2 className="mono">{d.display_name}</h2>
         <span className={`pill ${st.cls}`}>{statusLabel(d.status, d.error_link)}</span>
         {d.is_representative ? <span className="pill rep" title="同じ分子・電荷・多重度の中で、正常終了→虚振動0→基底が大きい→新しい の順で選んだ代表">代表結果</span> : null}
-        {fin && <span className="muted small">{fin} 終了</span>}
+        {fin && <span className="muted small">{d.status === "normal" ? `${fin} 終了` : `途中の計算は ${fin} に終了`}</span>}
       </div>
 
       <Viewer3D atoms={d.structure} cubes={d.cubes} source={d.structure_source} title={d.display_name} picks={picks} onPicks={setPicks}
@@ -159,6 +161,7 @@ export default function DetailPanel({ calcId, rev, groups, onSelect, onChanged }
           ) : (
             <span className="mono"> / {d.main_basis || "?"}</span>
           )}
+          {d.d_type && <span className="muted" title="d 関数を 5 個使うか 6 個使うか（log の値）。Gaussian では基底の指定のしかたで既定が変わり、違う計算どうしのエネルギーは比べられません">　d 関数 {d.d_type}</span>}
           {Object.keys(d.ecp_map).length > 0 && (
             <span className="mono muted">
               {"　ECP "}
@@ -187,7 +190,7 @@ export default function DetailPanel({ calcId, rev, groups, onSelect, onChanged }
               {d.n_freq > 0 && <span className="muted small gap">振動 {d.n_freq} 本</span>}
               {d.strongest_ir && (
                 <span className="muted small gap">
-                  最強 {Math.round(d.strongest_ir.freq)} cm⁻¹（{Math.round(d.strongest_ir.ir_intensity)} km/mol）
+                  最強 {minus(Math.round(d.strongest_ir.freq))} cm⁻¹（{Math.round(d.strongest_ir.ir_intensity)} km/mol）
                 </span>
               )}
             </dd>
@@ -213,24 +216,26 @@ export default function DetailPanel({ calcId, rev, groups, onSelect, onChanged }
             </dd>
           </>
         )}
-        {d.homo_energy !== null && d.detail.orb?.open_shell && (
+        {d.homo_energy !== null && splitSpin && (
           <>
             <dt>軌道エネルギー</dt>
             <dd className="mono small">
-              α HOMO（SOMO）{minus(d.homo_energy, 5)} / α LUMO {minus(d.lumo_energy, 5)} Hartree
+              α HOMO{(d.detail.orb?.n_alpha ?? 0) > (d.detail.orb?.n_beta ?? 0) ? "（SOMO）" : ""} {minus(d.homo_energy, 5)} / α LUMO {minus(d.lumo_energy, 5)} Hartree
               {d.detail.beta_homo_energy != null && (
                 <div>β HOMO {minus(d.detail.beta_homo_energy, 5)} / β LUMO {minus(d.detail.beta_lumo_energy ?? null, 5)} Hartree</div>
               )}
+              {d.detail.mo_not_last && <div className="warn-text">最後の構造の値ではありません（途中で止まった計算の log には、最初の構造の軌道しか出ません）</div>}
             </dd>
           </>
         )}
-        {d.homo_energy !== null && !d.detail.orb?.open_shell && (
+        {d.homo_energy !== null && !splitSpin && (
           <>
             <dt>HOMO / LUMO</dt>
             <dd className="mono small">
               {d.homo_index !== null && `HOMO = MO ${d.homo_index}　`}
               {minus(d.homo_energy, 5)} / {minus(d.lumo_energy, 5)} Hartree
               {d.lumo_energy !== null && <span className="muted">　（ギャップ {((d.lumo_energy - d.homo_energy) * 27.2114).toFixed(2)} eV）</span>}
+              {d.detail.mo_not_last && <div className="warn-text">最後の構造の値ではありません（途中で止まった計算の log には、最初の構造の軌道しか出ません）</div>}
             </dd>
           </>
         )}
@@ -241,10 +246,17 @@ export default function DetailPanel({ calcId, rev, groups, onSelect, onChanged }
               {d.nics.map((n) => (
                 <div key={n.atom_index}>
                   Bq {n.atom_index}：NICS(iso) {minus(-n.iso, 2)}
-                  {n.zz !== null && `　NICS(zz) ${minus(-n.zz, 2)}`}
+                  {n.zz !== null && `　${n.axis === "normal" ? "NICS(zz)" : "NICS(z 軸)"} ${minus(-n.zz, 2)}`}
                   <span className="muted">　（σiso {minus(n.iso, 4)}）</span>
                 </div>
               ))}
+              {d.nics.some((n) => n.zz !== null) && (
+                <div className="muted">
+                  {d.nics.every((n) => n.axis === "normal")
+                    ? "NICS(zz) は環の面に垂直な方向（Bq の並びの向き）の成分です。"
+                    : "NICS(z 軸) は log の座標の z 軸方向の成分です。環の面が z 軸に垂直でなければ、文献の NICS(zz) とは比べられません。"}
+                </div>
+              )}
             </dd>
           </>
         )}

@@ -1,12 +1,13 @@
 import { useState } from "react";
 import { AutoAlt, AutoFeedback, AutoSystem, FinishedCheck, FinishedCheckItem } from "../api";
+import { kcal } from "../format";
 
 const HARTREE_KCAL = 627.5095;
 type NewFeedback = { kind: AutoFeedback["kind"]; sys_key: string; data: Record<string, string>; label: string };
 
 function altText(c: AutoAlt, cur: AutoAlt | undefined) {
   const d = cur && c.g !== null && cur.g !== null ? (c.g - cur.g) * HARTREE_KCAL : null;
-  const rel = d === null || c.key === cur?.key ? "" : `（${d >= 0 ? "+" : "−"}${Math.abs(d).toFixed(1)}）`;
+  const rel = d === null || c.key === cur?.key ? "" : `（${d >= 0.05 ? "+" : ""}${kcal(d)}）`;
   const extra = [c.mult ? `多重度 ${c.mult}` : "", c.n_imag ? `虚振動 ${c.n_imag}` : ""].filter(Boolean).join("・");
   return `${c.name}${rel}${extra ? ` ${extra}` : ""}`;
 }

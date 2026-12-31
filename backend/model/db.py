@@ -48,6 +48,7 @@ CREATE TABLE IF NOT EXISTS calculations (
   cpu_time_s REAL, elapsed_s REAL, finished_at TEXT,
   elapstim_req_s INTEGER,
   temperature REAL, pressure REAL,
+  d_type TEXT,                    -- log に出た d 関数の種類（5D / 6D）
   memo TEXT, is_representative INTEGER DEFAULT 0,
   is_copy INTEGER DEFAULT 0,
   summary TEXT,
@@ -83,7 +84,8 @@ CREATE TABLE IF NOT EXISTS frequencies (
 );
 
 CREATE TABLE IF NOT EXISTS nics_points (
-  calc_id INTEGER, atom_index INTEGER, iso REAL, aniso REAL, zz REAL
+  calc_id INTEGER, atom_index INTEGER, iso REAL, aniso REAL, zz REAL,
+  axis TEXT                       -- zz の向き：normal＝環の法線、z＝log の z 軸
 );
 
 CREATE TABLE IF NOT EXISTS expected_outputs (
@@ -124,6 +126,10 @@ DERIVED_TABLES = ("calculations", "calc_files", "edges", "groups", "opt_steps", 
                   "nics_points", "expected_outputs")
 
 
+# 前の版で作った索引にない列（CREATE TABLE IF NOT EXISTS では増えない）
+ADDED_COLUMNS = (("calculations", "d_type"), ("nics_points", "axis"))
+
+
 def app_data_dir() -> Path:
     env = os.environ.get("KEISAN_NOTE_DATA")
     if env:
@@ -148,6 +154,9 @@ def connect(root: str | Path, db_path: str | Path | None = None) -> sqlite3.Conn
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=" + ("DELETE" if os.environ.get("KEISAN_NOTE_WEB") else "WAL"))
     conn.executescript(SCHEMA)
+    for table, col in ADDED_COLUMNS:
+        if col not in {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} TEXT")
     conn.execute("INSERT OR REPLACE INTO scan_meta(key, value) VALUES ('root', ?)", (str(Path(root).resolve()),))
     conn.commit()
     return conn

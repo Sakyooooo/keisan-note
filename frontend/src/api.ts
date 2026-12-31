@@ -41,6 +41,7 @@ export type CalcRow = {
   lowest_freq: number | null;
   s2_before: number | null;
   s2_after: number | null;
+  d_type: string | null;
   homo_index: number | null;
   homo_energy: number | null;
   lumo_energy: number | null;
@@ -89,6 +90,8 @@ export type CalcDetail = CalcRow & {
     beta_homo_energy?: number | null;
     beta_lumo_energy?: number | null;
     program?: "gaussian" | "orca";
+    /** 軌道エネルギーが最後の構造のものではない（最適化の途中で止まった log） */
+    mo_not_last?: boolean;
     error_module?: string | null;
     moinp?: string | null;
     xyzfile?: string | null;
@@ -102,7 +105,7 @@ export type CalcDetail = CalcRow & {
   scan_points: { idx: number; value: number | null; e_scf: number | null; converged: number; coord_label: string }[];
   n_freq: number;
   strongest_ir: { freq: number; ir_intensity: number } | null;
-  nics: { atom_index: number; iso: number; aniso: number; zz: number | null }[];
+  nics: { atom_index: number; iso: number; aniso: number; zz: number | null; axis: "normal" | "z" | null }[];
   cubes: { file_id: number; name: string; mo: number | null; label: string; short?: string; spin?: string | null; somo?: boolean; size: number; mtime?: number }[];
   cautions: string[];
   group: Group | null;
@@ -212,7 +215,9 @@ export type FinishedCheckItem = {
 };
 export type FinishedCheck = { items: FinishedCheckItem[]; n_finished: number; n_match: number; n_states: number; n_agree: number };
 export type SpinPair = {
-  group: string; formula: string; charge: number; method: string; basis: string; delta: number; provisional: boolean; has_g: boolean;
+  group: string; formula: string; charge: number; method: string; basis: string; delta: number; provisional: boolean;
+  /** ΔG（両方に freq があるときだけ） */
+  delta_g: number | null;
   /** 2 つの構造で結合のつながり方が違う（別の異性体かもしれない） */
   differs?: boolean;
   low: { id: number; name: string; mult: number; status: string; s2: number | null; s2_after: number | null };

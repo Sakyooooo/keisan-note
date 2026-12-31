@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+import math
 import re
 from pathlib import Path
 
@@ -19,7 +20,10 @@ _NIMAG = re.compile(r"(\d+)\s+imaginary frequencies \(negative Signs\)")
 _S2 = re.compile(r"S\*\*2 before annihilation\s+(-?[\d.]+),\s+after\s+(-?[\d.]+)")
 _S2_PLAIN = re.compile(r"<S\*\*2>=\s*(-?[\d.]+)")
 _ISO = re.compile(r"^\s*(\d+)\s+(\S+)\s+Isotropic\s*=\s*(-?[\d.]+)\s+Anisotropy\s*=\s*(-?[\d.]+)")
-_ZZ = re.compile(r"ZZ=\s*(-?[\d.]+)")
+_TENSOR = re.compile(r"[XYZ][XYZ]=\s*(-?[\d.]+)")
+# 「Standard basis: 6-31G(d) (6D, 7F)」「General basis read from cards:  (5D, 7F)」：d 関数を 6 個使うか 5 個か
+_D_TYPE = re.compile(r"basis.*\((5D|6D), *(?:7F|10F)\)")
+_PRED = re.compile(r"Predicted change in Energy=\s*(-?\d+\.\d+)D([+-]\d+)")
 _SCAN_INIT = re.compile(r"!\s+\S+\s+([RADL]\([\d,]+\))\s+(-?[\d.]+)\s+Scan")
 _TEMP = re.compile(r"Temperature\s+(-?[\d.]+)\s+Kelvin\.\s+Pressure\s+(-?[\d.]+)\s+Atm")
 _DATE = re.compile(r"^\s+(\d{1,2}-[A-Za-z]{3}-\d{4})\s*$")
@@ -72,6 +76,59 @@ def _main_job(jobs: list[list[dict]]) -> int:
     return 0
 
 
+def _bq_normals(atoms: list) -> dict[int, tuple]:
+    """NICS 用に縦に並べた Bq（環の中心と、その上下など）の、並びの向き＝環の法線（原子番号 → 単位ベクトル）。
+    atoms は (原子番号 Z, x, y, z)。近い Bq が 1 直線に並び、まわりの環の原子がその直線に垂直な面にあるときだけ返す。"""
+    pos = [a[1:] for a in atoms]
+    bqs = [i for i, a in enumerate(atoms) if a[0] <= 0]
+
+    def sub(a, b):
+        return tuple(x - y for x, y in zip(a, b))
+
+    def dot(a, b):
+        return sum(x * y for x, y in zip(a, b))
+
+    out: dict[int, tuple] = {}
+    for i in bqs:
+        near = [j for j in bqs if j != i and 0.05 < math.dist(pos[i], pos[j]) <= 3.2]
+        if not near:
+            continue
+        far = max(near, key=lambda j: math.dist(pos[i], pos[j]))
+        v = sub(pos[far], pos[i])
+        n = tuple(x / math.sqrt(dot(v, v)) for x in v)
+        if any(abs(dot(sub(pos[j], pos[i]), n)) < 0.99 * math.dist(pos[i], pos[j]) for j in near):
+            continue  # 面や格子に並べた Bq では向きが決まらない
+        # 環の原子：重原子にいちばん近い Bq（環の中心）から見て、いちばん近い重原子と同じくらいの距離にあるもの
+        heavy = [q for z, *q in atoms if z > 1]
+        if len(heavy) < 3:
+            continue
+        lo, mid = min((min(math.dist(q, pos[j]) for q in heavy), pos[j]) for j in (i, *near))
+        ring = [q for q in heavy if math.dist(q, mid) <= 1.4 * lo + 0.1]
+        if len(ring) < 3:
+            continue
+        hs = [dot(sub(q, pos[i]), n) for q in ring]
+        rs = [math.sqrt(max(math.dist(q, pos[i]) ** 2 - h * h, 0.0)) for q, h in zip(ring, hs)]
+        mean = sum(hs) / len(hs)
+        if min(rs) >= 0.5 and math.sqrt(sum((h - mean) ** 2 for h in hs) / len(hs)) <= 0.35 * max(rs):
+            out[i + 1] = n
+    return out
+
+
+def _nics_zz(nmr: list[dict], atoms: list | None) -> None:
+    """Bq の遮蔽テンソルから NICS(zz) 用の成分を決める。環の法線が分かればその方向（axis＝normal）、分からなければ
+    log の座標の z 軸の成分のまま（axis＝z）。構造が z 軸にそろっていない計算（nosymm など）では、この 2 つは違う値になる。"""
+    normals = _bq_normals(atoms or [])
+    for x in nmr:
+        t = x.pop("_t", None) or []
+        if len(t) != 9:
+            continue
+        x["zz"], x["axis"] = t[8], "z"
+        n = normals.get(x["atom_index"])
+        if n and x["el"] == "Bq":
+            x["zz"] = round(sum(n[a] * t[3 * a + b] * n[b] for a in range(3) for b in range(3)), 4)
+            x["axis"] = "normal"
+
+
 def parse_log(path: str | Path) -> dict:
     from .orca import is_orca_output, parse_orca_out
     if is_orca_output(path):  # .out / .log が ORCA の出力なら ORCA のパーサーへ
@@ -82,9 +139,9 @@ def parse_log(path: str | Path) -> dict:
     def new_step():
         nonlocal step
         step = {"route": None, "normal": False, "error_link": None, "charge": None, "multiplicity": None,
-                "scf_method": None, "e_scf": None, "g": None,
+                "scf_method": None, "e_scf": None, "g": None, "d_type": None, "freq_conv": None,
                 # 軌道エネルギー（占有・空、α・β）と電子数。あとで代表の計算のものを取り出す
-                "_occ": {"Alpha": [], "Beta": []}, "_virt": {"Alpha": [], "Beta": []}}
+                "_occ": {"Alpha": [], "Beta": []}, "_virt": {"Alpha": [], "Beta": []}, "_mo_scf": 0, "_last_scf": 0}
         steps.append(step)
 
     new_step()
@@ -100,6 +157,7 @@ def parse_log(path: str | Path) -> dict:
         "alpha_occ_n": None, "homo_energy": None, "lumo_energy": None,
         "beta_occ_n": None, "beta_homo_energy": None, "beta_lumo_energy": None,
         "n_alpha": None, "n_beta": None, "n_mo": None,
+        "mo_not_last": False, "d_type": None, "freq_conv": None,
         "nmr": [], "cpu_time_s": 0.0, "elapsed_s": 0.0, "finished_at": None,
         "messages": [], "scan_label": None, "scan_initial": None, "scan_points": [],
         "geometry": None, "geometry_kind": None, "truncated_tail": None,
@@ -108,6 +166,8 @@ def parse_log(path: str | Path) -> dict:
     last_scf = None
     conv_left = 0
     conv_cur: dict = {}
+    conv_to: list = []  # 読んでいる収束の表を入れる先（最適化のステップか、振動計算の表）
+    freq_convs: list = []
     # route / title
     prev_dash = False
     route_buf: list[str] | None = None
@@ -124,6 +184,7 @@ def parse_log(path: str | Path) -> dict:
     # NMR
     nmr_cur = None
     nmr_left = 0
+    nmr_atoms = None
     # scan
     param_table = False
     pending_point = None
@@ -144,7 +205,8 @@ def parse_log(path: str | Path) -> dict:
                     if orient_kind == "std":
                         last_std = orient_rows
                     else:
-                        last_inp = orient_rows
+                        # 新しい構造の始まり。Standard orientation はこのあとに出る（nosymm の計算では出ない）ので、前のものは使わない
+                        last_inp, last_std = orient_rows, None
                     orient_kind = None
                     continue
                 p = line.split()
@@ -190,17 +252,14 @@ def parse_log(path: str | Path) -> dict:
                     conv_cur.setdefault("flags", []).append(p[-1] == "YES")
                     conv_left -= 1
                     if conv_left == 0:
-                        res["opt_steps"].append(conv_cur)
+                        conv_to.append(conv_cur)
                     continue
                 conv_left = 0
-                res["opt_steps"].append(conv_cur)
+                conv_to.append(conv_cur)
             if nmr_left > 0:
                 nmr_left -= 1
-                if nmr_left == 0 and nmr_cur is not None:
-                    m = _ZZ.search(line)
-                    if m:
-                        nmr_cur["zz"] = float(m.group(1))
-                    nmr_cur = None
+                if nmr_cur is not None:
+                    nmr_cur["_t"].extend(float(v) for v in _TENSOR.findall(line))
                 continue
 
             # --- 1行ごとの判定 ---
@@ -228,6 +287,7 @@ def parse_log(path: str | Path) -> dict:
                     last_scf = float(m.group(2))
                     step["scf_method"], step["e_scf"] = m.group(1), last_scf
                     res["n_scf"] += 1
+                    step["_last_scf"] = res["n_scf"]
                 continue
             if "D+" in line and step["e_scf"] is not None and ("EUMP2 =" in line or line.startswith(" E2(") or "E(CORR)=" in line
                                                                or "CCSD(T)=" in line):
@@ -236,9 +296,17 @@ def parse_log(path: str | Path) -> dict:
                     step["e_scf"] = last_scf = round(float(m.group(1)) * 10 ** int(m.group(2)), 10)
                 continue
             if "Converged?" in line and "Threshold" in line:
+                conv_left = 4
                 if step["route"] is None or "opt" in step["route"].lower():
-                    conv_left = 4
-                    conv_cur = {"step": len(res["opt_steps"]) + 1, "e_scf": last_scf}
+                    conv_cur, conv_to = {"step": len(res["opt_steps"]) + 1, "e_scf": last_scf}, res["opt_steps"]
+                else:  # 振動計算：同じ構造で力を計算し直した結果。最適化のステップには数えない
+                    conv_cur, conv_to = {}, freq_convs
+                continue
+            if "Predicted change in Energy=" in line:
+                m = _PRED.search(line)
+                if m and conv_to is freq_convs and freq_convs:
+                    freq_convs[-1]["predicted"] = float(m.group(1)) * 10 ** int(m.group(2))
+                    step["freq_conv"] = freq_convs[-1]
                 continue
             if line.startswith(" Optimization completed") or line.startswith(" Optimization stopped"):
                 ok = "completed" in line
@@ -279,6 +347,7 @@ def parse_log(path: str | Path) -> dict:
                     if step["_virt"][spin]:  # 空軌道まで読んだあとの占有軌道は、次の構造の新しい表
                         step["_occ"][spin], step["_virt"][spin] = [], []
                     step["_occ"][spin].extend(vals)
+                    step["_mo_scf"] = res["n_scf"]
                 elif " virt." in line:
                     step["_virt"][spin].extend(vals)
                 continue
@@ -286,12 +355,17 @@ def parse_log(path: str | Path) -> dict:
                 m = _ISO.match(line)
                 if m:
                     nmr_cur = {"atom_index": int(m.group(1)), "el": m.group(2), "iso": float(m.group(3)),
-                               "aniso": float(m.group(4)), "zz": None}
+                               "aniso": float(m.group(4)), "zz": None, "_t": []}
                     res["nmr"].append(nmr_cur)
                     nmr_left = 3
                 continue
             if "Magnetic shielding tensor" in line:
-                res["nmr"] = []
+                res["nmr"], nmr_atoms = [], last_std or last_inp
+                continue
+            if step["d_type"] is None and ("5D," in line or "6D," in line):
+                m = _D_TYPE.search(line)
+                if m:
+                    step["d_type"] = m.group(1)
                 continue
             if " Frequencies --" in line and "---" not in line:
                 res["frequencies"].extend(float(x) for x in _FLOAT.findall(line.split("--", 1)[1]))
@@ -427,10 +501,14 @@ def parse_log(path: str | Path) -> dict:
     jobs = split_jobs(steps)
     res["main_job"] = _main_job(jobs)
     main = jobs[res["main_job"]]
-    for k in ("e_scf", "scf_method", "charge", "multiplicity", "s2_before", "s2_after", "n_alpha", "n_beta", "n_mo"):
+    for k in ("e_scf", "scf_method", "charge", "multiplicity", "s2_before", "s2_after", "n_alpha", "n_beta", "n_mo",
+              "d_type", "freq_conv"):
         res[k] = next((s[k] for s in reversed(main) if s.get(k) is not None), None)
+    _nics_zz(res["nmr"], nmr_atoms)
     occ = next((s for s in reversed(main) if s["_occ"]["Alpha"]), None)
     if occ:
+        # 最適化の途中で止まった log には、最初の構造の軌道しか出ていない（E と構造は最後のもの）
+        res["mo_not_last"] = occ["_mo_scf"] < max(s["_last_scf"] for s in main)
         for spin, pre in (("Alpha", ""), ("Beta", "beta_")):
             o, v = occ["_occ"][spin], occ["_virt"][spin]
             if o:

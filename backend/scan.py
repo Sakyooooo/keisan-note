@@ -31,7 +31,7 @@ PARSERS = {
     ".inp": parse_orca_inp, ".hess": parse_orca_hess,
     ".mol": parse_structure, ".cif": parse_structure, ".xyz": parse_structure,
 }
-PARSER_VERSION = "10"
+PARSER_VERSION = "11"
 SKIP_DIRS = {".git", "__pycache__", ".ipynb_checkpoints"}
 MB = 1024 * 1024
 

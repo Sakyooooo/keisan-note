@@ -30,6 +30,11 @@ def mult_name(m: int | None) -> str:
     return MULT_NAME.get(m, f"多重度 {m}")
 
 
+def minus(v: float, digits: int) -> str:
+    """画面の数値と同じ「−」（マイナス記号）で書く"""
+    return f"{v:.{digits}f}".replace("-", "−")
+
+
 def charge_text(c: int | None) -> str:
     if c is None:
         return "?"
@@ -116,7 +121,7 @@ def build_summary(c: dict, group_name: str | None, parents: list[tuple[str, str]
             s += "虚振動なし。"
         else:
             low = c.get("lowest_freq")
-            s += f"虚振動 {c['n_imag']}" + (f"（最小 {low:.2f} cm⁻¹）。" if low is not None else "。")
+            s += f"虚振動 {c['n_imag']}" + (f"（最小 {minus(low, 2)} cm⁻¹）。" if low is not None else "。")
             if "ts" not in jt:
                 s += "安定構造としては要確認。"
     elif "freq" in jt:
@@ -124,6 +129,18 @@ def build_summary(c: dict, group_name: str | None, parents: list[tuple[str, str]
     elif any(j in jt for j in ("opt", "ts")):
         s += "振動計算はしていないため、虚振動と G は未確認。"
     return s
+
+
+def force_not_converged(fc: dict | None) -> bool:
+    """振動計算の収束の表で、力（Maximum Force・RMS Force）が基準に届いていないか。変位だけの NO は、やわらかい分子では
+    最適化が正常に終わっていてもよく出る（最適化は近似の、振動計算は正確な二次微分で変位を見積もるため）ので数えない。"""
+    return bool(fc) and not all((fc.get("flags") or [])[:2])
+
+
+def force_text(fc: dict) -> str:
+    s = f"Maximum Force {fc['max_force']:.6f}、基準 0.000450" if fc.get("max_force") is not None else "Maximum Force が NO"
+    p = fc.get("predicted")
+    return s + (f"。収束まで最適化したときの E の変化は {abs(p) * 627.5095:.2f} kcal/mol くらいの見込み" if p is not None else "")
 
 
 def cautions(c: dict, siblings: list[dict]) -> list[str]:
@@ -134,11 +151,16 @@ def cautions(c: dict, siblings: list[dict]) -> list[str]:
         out.append(f"TS 探索ですが虚振動が {c['n_imag']} 本です（TS なら 1 本）。")
     if "ts" not in jt and "freq" in jt and c.get("n_imag"):
         out.append(f"安定構造のはずですが虚振動が {c['n_imag']} 本あります。")
-    if c.get("s2_after") is not None and c.get("multiplicity"):
+    # 混入は消去前の値で見る（消去後は、いちばん近い混入を除いたあとの値なので小さく出る）
+    s2 = c["s2_before"] if c.get("s2_before") is not None else c.get("s2_after")
+    if s2 is not None and c.get("multiplicity"):
         s = (c["multiplicity"] - 1) / 2
         ideal = s * (s + 1)
-        if c["s2_after"] - ideal > 0.1:
-            out.append(f"〈S²〉= {c['s2_after']:.4f}（理想値 {ideal:.2f}）でスピン混入があります。")
+        if s2 - ideal > 0.1:
+            out.append(f"〈S²〉= {s2:.4f}（理想値 {ideal:.2f}）でスピン混入があります。")
+    fc = (c.get("detail") or {}).get("freq_conv")
+    if force_not_converged(fc):
+        out.append(f"振動計算で求め直した力が、収束の基準に届いていません（{force_text(fc)}）。")
     mb = main_basis(c.get("basis_map"), c.get("ecp_map"))
     seen_mult = set()
     for o in sorted(siblings, key=lambda o: -(o.get("sort_time") or 0)):
